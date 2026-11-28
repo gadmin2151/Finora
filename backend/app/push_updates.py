@@ -1,9 +1,10 @@
 """Trusted publication -> per-installation outbox. No network, commits or financial writes."""
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .push_models import PushAPKRelease, PushDelivery, PushDevice, PushEvent, PushUpdateNotice
@@ -13,6 +14,31 @@ from .push_service import authorized, lock_owner, preference
 PACKAGE = "work.gadmin.finora"
 CERTIFICATE = "3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0"
 MANIFEST_URL = "https://finora.gadmin.work/assets/mobile/update.json"
+
+
+@dataclass(frozen=True)
+class SigningChannel:
+    first_code: int
+    last_code: int
+    manifest_url: str
+    certificate: str
+
+
+LEGACY = SigningChannel(1, 36, MANIFEST_URL, CERTIFICATE)
+CURRENT = SigningChannel(
+    37,
+    2100000000,
+    "https://finora.gadmin.work/assets/mobile/update-v2.json",
+    "f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d",
+)
+
+
+def signing_channel(code: int | None) -> SigningChannel | None:
+    if type(code) is int:
+        for channel in (LEGACY, CURRENT):
+            if channel.first_code <= code <= channel.last_code:
+                return channel
+    return None
 
 
 def publish_verified_release(
@@ -37,20 +63,21 @@ def publish_verified_release(
     Never expose this function through a user-accessible API.
     """
     code, name = manifest.get("versionCode"), manifest.get("versionName")
+    channel = signing_channel(code)
     if not (
-        manifest_url == MANIFEST_URL
+        channel
+        and manifest_url == channel.manifest_url
         and manifest_http_status == apk_http_status == 200
         and manifest.get("schemaVersion") == 1
         and manifest.get("packageName") == apk_package == PACKAGE
-        and type(code) is int
-        and 0 < code <= 2100000000
+        and type(apk_version_code) is int
         and code == apk_version_code
         and isinstance(name, str)
         and re.fullmatch(r"\d+\.\d+\.\d+", name)
         and len(name) <= 64
         and name == apk_version_name
         and manifest.get("apkUrl") == f"https://finora.gadmin.work/assets/mobile/finora-{name}.apk"
-        and manifest.get("signingCertificateSha256") == apk_certificate == CERTIFICATE
+        and manifest.get("signingCertificateSha256") == apk_certificate == channel.certificate
         and isinstance(apk_sha256, str)
         and re.fullmatch(r"[a-f0-9]{64}", apk_sha256)
         and manifest.get("sha256") == apk_sha256
@@ -72,10 +99,13 @@ def publish_verified_release(
     return release
 
 
-def latest_release(db: Session, *, now: datetime) -> PushAPKRelease | None:
+def latest_release(db: Session, channel: SigningChannel, *, now: datetime) -> PushAPKRelease | None:
     release = db.scalar(
         select(PushAPKRelease)
-        .where(PushAPKRelease.published_at <= utc(now))
+        .where(
+            PushAPKRelease.published_at <= utc(now),
+            PushAPKRelease.version_code.between(channel.first_code, channel.last_code),
+        )
         .order_by(PushAPKRelease.version_code.desc())
         .limit(1)
     )
@@ -83,7 +113,10 @@ def latest_release(db: Session, *, now: datetime) -> PushAPKRelease | None:
 
 
 def update_event_current(db: Session, event: PushEvent, *, now: datetime) -> bool:
-    release = latest_release(db, now=now)
+    channel = signing_channel(event.version_code)
+    if channel is None:
+        return False
+    release = latest_release(db, channel, now=now)
     return bool(
         release
         and event.category == "update_available"
@@ -103,7 +136,8 @@ def update_delivery_eligible(
     return bool(
         update_event_current(db, event, now=now)
         and device.installed_version_code is not None
-        and 0 < device.installed_version_code < event.version_code
+        and signing_channel(device.installed_version_code) == signing_channel(event.version_code)
+        and device.installed_version_code < event.version_code
         and device.user_id == event.user_id
         and device.organization_id == event.organization_id
         and db.scalar(
@@ -123,14 +157,24 @@ def schedule_updates(
     """Bounded keyset page; caller commits page then uses returned cursor (None restarts)."""
     if not 1 <= limit <= 1000:
         raise ValueError("Invalid page size")
-    release = latest_release(db, now=now)
-    if release is None:
+    releases = {
+        channel: release
+        for channel in (LEGACY, CURRENT)
+        if (release := latest_release(db, channel, now=now)) is not None
+    }
+    if not releases:
         return 0, None
     query = select(PushDevice.id).where(
         PushDevice.enabled.is_(True),
         PushDevice.revoked_at.is_(None),
-        PushDevice.installed_version_code > 0,
-        PushDevice.installed_version_code < release.version_code,
+        or_(
+            *(
+                PushDevice.installed_version_code.between(
+                    channel.first_code, release.version_code - 1
+                )
+                for channel, release in releases.items()
+            )
+        ),
     )
     if after_id:
         query = query.where(PushDevice.id > after_id)
@@ -154,9 +198,11 @@ def schedule_updates(
             or not device.installed_version_code
         ):
             continue
-        if device.installed_version_code >= release.version_code or not authorized(
-            db, device.user_id, device.session_id, device.organization_id, now
-        ):
+        # Registration can change while this page waits for the owner/device lock.
+        release = releases.get(signing_channel(device.installed_version_code))
+        if release is None or device.installed_version_code >= release.version_code:
+            continue
+        if not authorized(db, device.user_id, device.session_id, device.organization_id, now):
             continue
         prefs = preference(db, device.user_id, device.organization_id)
         if not prefs or not prefs.enabled or not prefs.updates:

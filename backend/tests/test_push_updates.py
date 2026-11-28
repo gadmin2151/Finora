@@ -17,8 +17,8 @@ from app.push_models import (
 )
 from app.push_schedule import utc
 from app.push_updates import (
-    CERTIFICATE,
-    MANIFEST_URL,
+    CURRENT,
+    LEGACY,
     PACKAGE,
     publish_verified_release,
     schedule_updates,
@@ -34,6 +34,7 @@ def context(owner):
 
 
 def publish(db, code=200, name="1.20.0", **overrides):
+    channel = LEGACY if code <= 36 else CURRENT
     args = dict(
         manifest=dict(
             schemaVersion=1,
@@ -43,15 +44,15 @@ def publish(db, code=200, name="1.20.0", **overrides):
             apkUrl=f"https://finora.gadmin.work/assets/mobile/finora-{name}.apk",
             sha256="a" * 64,
             sizeBytes=100,
-            signingCertificateSha256=CERTIFICATE,
+            signingCertificateSha256=channel.certificate,
         ),
-        manifest_url=MANIFEST_URL,
+        manifest_url=channel.manifest_url,
         apk_sha256="a" * 64,
         apk_size=100,
         apk_package=PACKAGE,
         apk_version_code=code,
         apk_version_name=name,
-        apk_certificate=CERTIFICATE,
+        apk_certificate=channel.certificate,
         manifest_http_status=200,
         apk_http_status=200,
         now=NOW,
@@ -212,3 +213,66 @@ def test_page_cursor_bounded_and_no_publication_no_event(context):
         assert schedule_updates(db, now=NOW, after_id=cursor, limit=1) == (0, None)
         with pytest.raises(ValueError):
             schedule_updates(db, now=NOW, limit=1001)
+
+
+@pytest.mark.parametrize("code", [36, 37])
+@pytest.mark.parametrize("v2_url", [False, True])
+@pytest.mark.parametrize("v2_signer", [False, True])
+def test_manifest_and_observed_signer_are_bound_to_version_channel(code, v2_url, v2_signer):
+    signer = (
+        "f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d"
+        if v2_signer
+        else "3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0"
+    )
+    name = "1.22.0" if code == 36 else "1.23.0"
+    data = dict(
+        manifest_url="https://finora.gadmin.work/assets/mobile/"
+        + ("update-v2.json" if v2_url else "update.json"),
+        apk_certificate=signer,
+        manifest=dict(
+            schemaVersion=1,
+            packageName=PACKAGE,
+            versionCode=code,
+            versionName=name,
+            apkUrl=f"https://finora.gadmin.work/assets/mobile/finora-{name}.apk",
+            sha256="a" * 64,
+            sizeBytes=100,
+            signingCertificateSha256=signer,
+        ),
+    )
+    with SessionLocal() as db:
+        if v2_url == v2_signer == (code >= 37):
+            assert publish(db, code, name, **data).version_code == code
+        else:
+            with pytest.raises(ValueError, match="Unverified"):
+                publish(db, code, name, **data)
+            assert db.scalar(select(PushAPKRelease)) is None
+
+
+def test_rotation_preserves_latest_per_signer_and_rechecks_installed_version(context):
+    with SessionLocal() as db:
+        publish(db, 36, "1.22.0")
+        publish(db, 37, "1.23.0")
+        device, _ = enable(db, context, 36)
+        assert schedule_updates(db, now=NOW) == (0, None)
+        assert db.scalar(select(PushEvent)) is None
+
+        device.installed_version_code = 35
+        assert schedule_updates(db, now=NOW) == (1, None)
+        old_event = db.scalar(select(PushEvent))
+        assert old_event.version_code == 36
+        assert update_delivery_eligible(db, old_event, device, now=NOW)
+        device.installed_version_code = 37
+        assert not update_delivery_eligible(db, old_event, device, now=NOW)
+        assert schedule_updates(db, now=NOW) == (0, None)
+
+        publish(db, 38, "1.24.0")
+        assert schedule_updates(db, now=NOW) == (1, None)
+        new_event = db.scalar(select(PushEvent).where(PushEvent.version_code == 38))
+        assert update_delivery_eligible(db, new_event, device, now=NOW)
+        device.installed_version_code = 36
+        assert not update_delivery_eligible(db, new_event, device, now=NOW)
+        assert schedule_updates(db, now=NOW) == (0, None)
+        device.installed_version_code = 35
+        assert update_delivery_eligible(db, old_event, device, now=NOW)
+        assert not update_delivery_eligible(db, new_event, device, now=NOW)
