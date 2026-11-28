@@ -173,6 +173,8 @@ class Receipt(Owned, Base):
     purchased_on: Mapped[date | None] = mapped_column(Date)
     currency: Mapped[str] = mapped_column(String(3), default="MDL")
     total_minor: Mapped[int | None] = mapped_column(BigInteger)
+    discount_type: Mapped[str | None] = mapped_column(String(8))
+    discount_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     status: Mapped[str] = mapped_column(String(24), default="queued")
     error: Mapped[str | None] = mapped_column(Text)
     original: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -199,7 +201,12 @@ class ReceiptItem(Identity, Base):
     unit: Mapped[str] = mapped_column(String(12), default="шт")
     unit_price_minor: Mapped[int] = mapped_column(BigInteger)
     total_minor: Mapped[int] = mapped_column(BigInteger)
+    gross_total_minor: Mapped[int | None] = mapped_column(BigInteger)
     category_id: Mapped[str | None] = mapped_column(ForeignKey("categories.id"))
+
+    @property
+    def before_discount_minor(self) -> int:
+        return self.total_minor if self.gross_total_minor is None else self.gross_total_minor
 
 
 class ReceiptComment(Owned, Base):

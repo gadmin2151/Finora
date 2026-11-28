@@ -88,3 +88,36 @@ test("explicit discounted line totals remain valid when gross product exceeds th
   assert.equal(result.itemsMinor, 90000000000);
   assert.equal(receiptLineTotal(line.quantity, line.unit_price), "");
 });
+
+test("receipt discounts compare the printed total with the discounted basket in exact cents", () => {
+  const line = {
+    name: "Oil",
+    quantity: "1",
+    unit_price: "10.05",
+    total: "10.05",
+  };
+  for (const [kind, value] of [
+    ["amount", "1,01"],
+    ["percent", "10"],
+  ]) {
+    const basket = receiptReviewTotals("9.04", [line], kind, value);
+    assert.equal(basket.itemsMinor, 1005);
+    assert.equal(basket.discountMinor, 101);
+    assert.equal(basket.netMinor, 904);
+    assert.equal(basket.differenceMinor, 0);
+  }
+  for (const [kind, value] of [
+    ["amount", "10.05"],
+    ["amount", "10.06"],
+    ["percent", "100.00"],
+    ["percent", "0.01"],
+    ["percent", "1.001"],
+    ["amount", "-1"],
+    ["percent", ""],
+  ]) {
+    assert.equal(
+      receiptReviewTotals("9.04", [line], kind, value).netMinor,
+      null,
+    );
+  }
+});

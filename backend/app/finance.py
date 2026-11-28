@@ -303,21 +303,35 @@ def create_transaction(
         if data.occurred_on < original.occurred_on:
             fail("Возврат не может быть раньше исходной покупки")
         if not data.category_id and not data.splits:
-            allocations = list(
-                db.scalars(
-                    select(m.Allocation)
-                    .where(m.Allocation.transaction_id == original.id)
-                    .order_by(m.Allocation.created_at, m.Allocation.id)
+            # Earlier partial refunds have used some of each category. Applying the
+            # original proportions repeatedly can refund the same rounding cent twice.
+            unrefunded = func.sum(
+                case(
+                    (m.Transaction.id == original.id, m.Allocation.amount_minor),
+                    else_=-m.Allocation.amount_minor,
                 )
             )
-            # Largest-remainder allocation preserves every cent for a partial split refund.
-            rounded = apportion_minor(amount, [a.amount_minor for a in allocations])
+            shares = db.execute(
+                select(m.Allocation.category_id, unrefunded)
+                .join(m.Transaction, m.Transaction.id == m.Allocation.transaction_id)
+                .where(
+                    m.Transaction.organization_id == organization_id,
+                    ~m.Transaction.voided,
+                    (m.Transaction.id == original.id) | (m.Transaction.refund_of == original.id),
+                )
+                .group_by(m.Allocation.category_id)
+                .having(unrefunded > 0)
+                .order_by(m.Allocation.category_id.asc().nulls_first())
+            ).all()
+            if not shares:
+                shares = [(original.category_id, original.amount_minor - returned)]
+            rounded = apportion_minor(amount, [int(value) for _, value in shares])
             data = data.model_copy(
                 update={
                     "category_id": original.category_id,
                     "splits": [
-                        SplitInput(category_id=a.category_id, amount=money(v))
-                        for a, v in zip(allocations, rounded, strict=True)
+                        SplitInput(category_id=category, amount=money(v))
+                        for (category, _), v in zip(shares, rounded, strict=True)
                         if v > 0
                     ],
                 }

@@ -46,6 +46,7 @@ from .i18n import current_language, t, translated_notice
 from .organizations import identity
 from .receipt_authors import creator_filter, load_creators, organization_creators
 from .receipt_files import append_images
+from .receipt_filters import has_item_in_category
 from .receipts import (
     ReceiptError,
     confirm_receipt,
@@ -661,6 +662,7 @@ def receipt_authors(user: m.Organization = SCOPE, db: Session = DB):
 def receipts(
     search: str = Query("", max_length=100),
     created_by: str = Query("", max_length=36),
+    category_id: str = Query("", max_length=36),
     offset: int = Query(0, ge=0),
     user: m.Organization = SCOPE,
     db: Session = DB,
@@ -672,13 +674,19 @@ def receipts(
         query = query.where(m.Receipt.merchant.icontains(search, autoescape=True))
     if created_by:
         query = query.where(creator_filter(created_by))
-    rows = list(db.scalars(query.order_by(m.Receipt.created_at.desc()).offset(offset).limit(30)))
+    if category_id:
+        query = query.where(has_item_in_category(category_id))
+    rows = list(
+        db.scalars(
+            query.order_by(m.Receipt.created_at.desc(), m.Receipt.id).offset(offset).limit(30)
+        )
+    )
     ids = [r.id for r in rows]
     items = {}
     for item in db.scalars(
         select(m.ReceiptItem)
         .where(m.ReceiptItem.receipt_id.in_(ids))
-        .order_by(m.ReceiptItem.created_at)
+        .order_by(m.ReceiptItem.created_at, m.ReceiptItem.id)
     ):
         items.setdefault(item.receipt_id, []).append(item)
     transactions = {
@@ -720,7 +728,7 @@ def register_receipt(
     )
     if prior:
         if prior.deleted_at:
-            fail("Этот чек ранее удалён администратором", 409)
+            fail("Этот чек ранее удалён", 409)
         retry_page = (
             source == "phone_page"
             and prior.status == "review"
@@ -913,6 +921,7 @@ def accept_receipt(
     db: Session = DB,
 ):
     """Confirm the displayed extraction; members cannot alter prices or another author's draft."""
+    lock_organization(db, user.id)
     row = owned(db, m.Receipt, key, user.id, True)
     if request.state.membership.role != "admin" and row.created_by != db.info.get("actor_id"):
         fail("Подтвердить этот чек может его автор или администратор", 403)
@@ -926,6 +935,8 @@ def accept_receipt(
         purchased_on=row.purchased_on,
         currency=row.currency,
         total=Decimal(row.total_minor) / 100,
+        discount_type=details["discount_type"],
+        discount_value=details["discount_value"],
         account_id=data.account_id,
         fx_rate=row.fx_rate,
         version=data.version,
@@ -935,7 +946,7 @@ def accept_receipt(
                 quantity=line["quantity"],
                 unit=line["unit"],
                 unit_price=Decimal(line["unit_price_minor"]) / 100,
-                total=Decimal(line["total_minor"]) / 100,
+                total=Decimal(line["gross_total_minor"]) / 100,
                 category_id=line["category_id"],
             )
             for line in details["items"]
@@ -954,6 +965,7 @@ def review_receipt(
     user: m.Organization = SCOPE,
     db: Session = DB,
 ):
+    lock_organization(db, user.id)
     row = owned(db, m.Receipt, key, user.id, True)
     if request.state.membership.role != "admin" and row.created_by != db.info.get("actor_id"):
         fail("Исправить и подтвердить этот чек может его автор или администратор", 403)

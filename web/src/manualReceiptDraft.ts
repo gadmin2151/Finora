@@ -1,3 +1,5 @@
+import type { ReceiptDiscountType } from "./receiptAmounts";
+
 export type ManualReceiptLine = {
   name: string;
   quantity: string;
@@ -15,6 +17,8 @@ export type ManualReceiptDraft = {
   currency: string;
   account: string;
   rate: string;
+  discountType?: ReceiptDiscountType;
+  discountValue?: string;
   items: ManualReceiptLine[];
 };
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -45,6 +49,11 @@ export function parseManualReceiptDraft(
       !text(draft.currency, 3) ||
       !text(draft.account, 100) ||
       !text(draft.rate, 100) ||
+      (draft.discountType !== undefined &&
+        !["", "percent", "amount"].includes(draft.discountType)) ||
+      (draft.discountValue !== undefined && !text(draft.discountValue, 100)) ||
+      (draft.discountType === undefined) !==
+        (draft.discountValue === undefined) ||
       !Array.isArray(draft.items) ||
       draft.items.length < 1 ||
       draft.items.length > 200 ||
@@ -71,6 +80,12 @@ export function parseManualReceiptDraft(
       currency: draft.currency,
       account: draft.account,
       rate: draft.rate,
+      ...(draft.discountType === undefined
+        ? {}
+        : {
+            discountType: draft.discountType,
+            discountValue: draft.discountValue,
+          }),
       items: draft.items.map((item: ManualReceiptLine) => ({
         name: item.name,
         quantity: item.quantity,

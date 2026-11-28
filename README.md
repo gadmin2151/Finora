@@ -112,7 +112,7 @@ Mint, warm gold and a little more breathing room. On the web, choose Classic (si
 
 Organization administrators can create a receipt without a photo, QR code, AI service or imported bank transaction. On the web, open **Receipts → Add receipt → Manual**. On Android 1.12+, open the central **Add** tab → **Manual receipt**.
 
-Enter the store, date, payment account and items. Quantity × price fills each line total; edit a line total to include a discount. Finora adds the lines and, after confirmation, records one receipt and one account expense with category breakdowns. You can attach an original later. A failed connection can be retried without duplicating the expense. Regular members keep their existing upload and review permissions.
+Enter the store, date, payment account and items. Enter each item at its actual line price, including any item-specific reductions. For a receipt-wide discount, enter a percentage or an amount in the receipt currency. A 10% discount on a 250 MDL receipt saves 25 MDL and records one expense of 225 MDL. Category totals and purchase history reflect each item’s share of the discount. You can attach an original later. A failed connection can be retried without duplicating the expense. Regular members keep their existing upload and review permissions.
 
 ## Your language, from the first sign-in
 

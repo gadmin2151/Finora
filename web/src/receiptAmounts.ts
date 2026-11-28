@@ -1,4 +1,23 @@
 import { moneyMinor, minorDecimal } from "./wallet";
+import type { Receipt } from "./types";
+
+export type ReceiptDiscountType = NonNullable<Receipt["discount_type"]> | "";
+
+export function receiptDiscountMinor(
+  subtotal: number,
+  type: ReceiptDiscountType,
+  value: string,
+): number | null {
+  if (!type) return 0;
+  const units = moneyMinor(value);
+  if (units === null || units <= 0 || (type === "percent" && units > 10_000))
+    return null;
+  const discount =
+    type === "amount"
+      ? units
+      : Number((BigInt(subtotal) * BigInt(units) + 5000n) / 10_000n);
+  return discount > 0 && discount < subtotal ? discount : null;
+}
 
 function quantityUnits(quantity: string): bigint | null {
   const text = quantity.trim().replace(",", ".");
@@ -25,6 +44,8 @@ export function receiptReviewTotals(
     unit_price: string;
     total: string;
   }>,
+  discountType: ReceiptDiscountType = "",
+  discountValue = "",
 ) {
   const receiptMinor = moneyMinor(total);
   const values = items.map((item) => moneyMinor(item.total));
@@ -42,13 +63,23 @@ export function receiptReviewTotals(
     items.length && values.every((value) => value !== null && value >= 0)
       ? values.reduce<number>((sum, value) => sum + value!, 0)
       : null;
+  const discountMinor =
+    itemsMinor === null
+      ? null
+      : receiptDiscountMinor(itemsMinor, discountType, discountValue);
+  const netMinor =
+    itemsMinor !== null && discountMinor !== null
+      ? itemsMinor - discountMinor
+      : null;
   return {
     receiptMinor,
     itemsMinor,
+    discountMinor,
+    netMinor,
     invalidLineNumbers,
     differenceMinor:
-      receiptMinor !== null && receiptMinor > 0 && itemsMinor !== null
-        ? receiptMinor - itemsMinor
+      receiptMinor !== null && receiptMinor > 0 && netMinor !== null
+        ? receiptMinor - netMinor
         : null,
   };
 }

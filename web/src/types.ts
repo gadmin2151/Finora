@@ -135,6 +135,7 @@ export type ReceiptItem = {
   quantity: string;
   unit: string;
   unit_price_minor: number;
+  gross_total_minor?: number;
   total_minor: number;
   category_id: string | null;
 };
@@ -168,6 +169,10 @@ export type Receipt = {
   purchased_on: string | null;
   currency: Currency;
   total_minor: number | null;
+  subtotal_minor?: number | null;
+  discount_type?: "amount" | "percent" | null;
+  discount_value?: string;
+  discount_minor?: number;
   status: string;
   error: string | null;
   warnings: string[];

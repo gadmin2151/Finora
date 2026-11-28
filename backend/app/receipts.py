@@ -24,7 +24,7 @@ from sqlalchemy import delete, select
 from . import ai
 from . import models as m
 from .bank_receipts import parse_bank_receipt
-from .category_catalog import BROAD_CATEGORIES, category_matches
+from .category_catalog import BROAD_CATEGORIES, DEFAULT_NAMES, category_matches
 from .config import settings
 from .db import SessionLocal
 from .finance import (
@@ -42,6 +42,7 @@ from .finance import (
 )
 from .i18n import current_language, t, translated_notice
 from .receipt_authors import receipt_creator
+from .receipt_discounts import discounted_lines
 from .runtime_config import runtime_value
 from .schemas import ManualReceipt, ReceiptConfirm, SplitInput, TransactionInput
 from .web_receipts import WebReceiptError, capture_receipt_page, receipt_link
@@ -252,9 +253,12 @@ def categorize(
     for rule in rules:
         if normalized(rule.pattern) in normalized(merchant if rule.field == "merchant" else name):
             return rule.category_id
+    matches = category_matches(name)
+    if matches and matches[0] == "Автомобиль" and matches[0] in cats and suggested in DEFAULT_NAMES:
+        return cats[matches[0]]
     if suggested in cats and suggested not in BROAD_CATEGORIES:
         return cats[suggested]
-    for category in category_matches(name):
+    for category in matches:
         if category in cats:
             return cats[category]
     return cats.get(suggested)
@@ -764,7 +768,13 @@ async def apply_printed_discount(
         total = minor(receipt.total)
         original = [minor(item.total) for item in receipt.items]
         gross = sum(original)
-        if not images or not original or total <= 0 or min(original) < 0 or gross <= total:
+        if (
+            not images
+            or not original
+            or total <= 0
+            or min(original) < 0
+            or not 0 < gross - total <= 100_000_000_000
+        ):
             return None
         result, _ = await ai.generate(
             organization_id,
@@ -807,6 +817,70 @@ async def apply_printed_discount(
         return None
 
 
+def legacy_printed_lines(receipt: m.Receipt, items) -> dict[str, int]:
+    """Recover only unchanged, previously verified OCR discounts; never infer one from prices."""
+    if receipt.discount_type or receipt.discount_value is not None:
+        return {}
+    evidence = receipt.original.get("discount_verification")
+    if not isinstance(evidence, dict) or evidence.get("readable") is not True:
+        return {}
+    extraction = receipt.original.get("extraction")
+    if not isinstance(extraction, dict) or evidence.get("currency") != receipt.currency:
+        return {}
+    raw, gross, paid = (
+        extraction.get("items"),
+        evidence.get("original_line_totals"),
+        evidence.get("line_totals"),
+    )
+    if not (
+        0 < len(items) <= 200
+        and all(isinstance(v, list) and len(v) == len(items) for v in (raw, gross, paid))
+    ):
+        return {}
+    if not all(
+        type(g) is int and type(n) is int and 0 <= n <= g <= 100_000_000_000
+        for g, n in zip(gross, paid, strict=True)
+    ):
+        return {}
+    try:
+        saving = sum(gross) - sum(paid)
+        if not (
+            0 < saving <= 100_000_000_000
+            and saving == minor(evidence["discount"])
+            and sum(paid) == receipt.total_minor == minor(evidence["total"])
+        ):
+            return {}
+        candidates = defaultdict(list)
+        for line, before, after in zip(raw, gross, paid, strict=True):
+            if not isinstance(line, dict) or minor(line["total"]) != after:
+                return {}
+            key = (
+                line["name"],
+                Decimal(line["quantity"]),
+                normalized_unit(line["unit"]),
+                minor(line["unit_price"]),
+                after,
+            )
+            candidates[key].append(before)
+        result = {}
+        for item in items:
+            key = (
+                item.name,
+                item.quantity,
+                normalized_unit(item.unit),
+                item.unit_price_minor,
+                item.total_minor,
+            )
+            matches = candidates[key]
+            # Identical-looking products with distinct gross prices are ambiguous.
+            if not matches or len(set(matches)) != 1:
+                return {}
+            result[item.id] = matches.pop()
+        return result
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError, HTTPException):
+        return {}
+
+
 def receipt_dict(db, receipt: m.Receipt, preloaded=None):
     tx = (
         preloaded[1].get(receipt.id)
@@ -817,6 +891,18 @@ def receipt_dict(db, receipt: m.Receipt, preloaded=None):
             )
         )
     )
+    items = (
+        preloaded[0].get(receipt.id, [])
+        if preloaded is not None
+        else db.scalars(
+            select(m.ReceiptItem)
+            .where(m.ReceiptItem.receipt_id == receipt.id)
+            .order_by(m.ReceiptItem.created_at, m.ReceiptItem.id)
+        ).all()
+    )
+    legacy = legacy_printed_lines(receipt, items)
+    subtotal = sum(legacy.get(item.id, item.before_discount_minor) for item in items)
+    discount_minor = subtotal - sum(item.total_minor for item in items)
     return {
         "id": receipt.id,
         "source": receipt.source,
@@ -834,6 +920,12 @@ def receipt_dict(db, receipt: m.Receipt, preloaded=None):
         "purchased_on": receipt.purchased_on.isoformat() if receipt.purchased_on else None,
         "currency": receipt.currency,
         "total_minor": receipt.total_minor,
+        "subtotal_minor": subtotal,
+        "discount_type": "amount" if legacy else receipt.discount_type,
+        "discount_value": money(discount_minor)
+        if legacy
+        else format(receipt.discount_value or 0, ".2f"),
+        "discount_minor": discount_minor,
         "status": receipt.status,
         "error": translated_notice(receipt.error),
         "warnings": [translated_notice(notice) for notice in receipt.warnings],
@@ -853,18 +945,11 @@ def receipt_dict(db, receipt: m.Receipt, preloaded=None):
                 "quantity": str(item.quantity),
                 "unit": item.unit,
                 "unit_price_minor": item.unit_price_minor,
+                "gross_total_minor": legacy.get(item.id, item.before_discount_minor),
                 "total_minor": item.total_minor,
                 "category_id": item.category_id,
             }
-            for item in (
-                preloaded[0].get(receipt.id, [])
-                if preloaded is not None
-                else db.scalars(
-                    select(m.ReceiptItem)
-                    .where(m.ReceiptItem.receipt_id == receipt.id)
-                    .order_by(m.ReceiptItem.created_at)
-                )
-            )
+            for item in items
         ],
     }
 
@@ -881,6 +966,8 @@ def validate_posted_confirmation(db, organization_id, receipt, data, saved):
         and receipt.purchased_on == data.purchased_on
         and receipt.currency == data.currency
         and receipt.total_minor == minor(data.total)
+        and saved["discount_type"] == data.discount_type
+        and Decimal(saved["discount_value"]) == data.discount_value
         and receipt.account_id == account.id
         and (data.merchant_address is None or saved["merchant_address"] == data.merchant_address)
         and (data.transaction_id is None or data.transaction_id == saved["transaction_id"])
@@ -897,7 +984,7 @@ def validate_posted_confirmation(db, organization_id, receipt, data, saved):
                 and Decimal(row["quantity"]) == item.quantity
                 and normalized_unit(row["unit"]) == normalized_unit(item.unit)
                 and row["unit_price_minor"] == minor(item.unit_price)
-                and row["total_minor"] == minor(item.total)
+                and row["gross_total_minor"] == minor(item.total)
                 # Automatic categorization can fill a category the requester left empty.
                 and (item.category_id is None or row["category_id"] == item.category_id)
             ),
@@ -911,11 +998,69 @@ def validate_posted_confirmation(db, organization_id, receipt, data, saved):
         fail("Чек уже подтверждён с другими данными. Откройте сохранённый чек", 409)
 
 
+def match_saved_amounts(data, saved, *, from_gross: bool) -> list[int] | None:
+    """Match monetary values independently of line order. Reject ambiguous duplicates."""
+    if len(data.items) != len(saved["items"]):
+        return None
+    source, target = (
+        ("gross_total_minor", "total_minor") if from_gross else ("total_minor", "gross_total_minor")
+    )
+    by_line = defaultdict(list)
+    for row in saved["items"]:
+        key = (
+            row["name"],
+            Decimal(row["quantity"]),
+            normalized_unit(row["unit"]),
+            row["unit_price_minor"],
+            row[source],
+        )
+        by_line[key].append((row["category_id"], row[target]))
+    amounts = []
+    for item in data.items:
+        key = (
+            item.name,
+            item.quantity,
+            normalized_unit(item.unit),
+            minor(item.unit_price),
+            minor(item.total),
+        )
+        rows = by_line[key]
+        choices = [row for row in rows if row[0] == item.category_id] or rows
+        if len({value for _, value in choices}) != 1:
+            return None
+        category, value = choices[0]
+        rows.remove((category, value))
+        amounts.append(value)
+    return amounts
+
+
 def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptConfirm):
     lock_organization(db, organization_id)
     db.refresh(receipt)
+    if receipt.deleted_at:
+        fail("Запись не найдена", 404)
+    has_discount_record = receipt.discount_type or receipt.original.get("discount_verification")
+    saved = receipt_dict(db, receipt) if receipt.status == "posted" or has_discount_record else None
+    if (
+        saved
+        and saved["discount_type"]
+        and not ({"discount_type", "discount_value"} & data.model_fields_set)
+    ):
+        # Older clients echo net lines. Restore their original gross values before review.
+        gross = match_saved_amounts(data, saved, from_gross=False)
+        if gross is None:
+            fail("Чтобы изменить позиции чека со скидкой, обновите приложение", 409)
+        data = data.model_copy(
+            update={
+                "discount_type": saved["discount_type"],
+                "discount_value": Decimal(saved["discount_value"]),
+                "items": [
+                    line.model_copy(update={"total": Decimal(amount) / 100})
+                    for line, amount in zip(data.items, gross, strict=True)
+                ],
+            }
+        )
     if receipt.status == "posted":
-        saved = receipt_dict(db, receipt)
         validate_posted_confirmation(db, organization_id, receipt, data, saved)
         return saved
     if receipt.status in {"queued", "processing"}:
@@ -926,10 +1071,22 @@ def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptC
     if account.currency != data.currency:
         fail("Валюта счёта должна совпадать с валютой чека")
     total = minor(data.total)
-    if sum(minor(i.total) for i in data.items) != total:
-        fail(
-            "Сумма строк не совпадает с итогом. Распределите скидку по товарам или исправьте строки"
-        )
+    net_lines = discounted_lines(
+        [minor(i.total) for i in data.items], data.discount_type, data.discount_value
+    )
+    if (
+        saved
+        and data.discount_type
+        and (data.discount_type, data.discount_value)
+        == (saved["discount_type"], Decimal(saved["discount_value"]))
+    ):
+        # A stored OCR allocation may give a tied rounding cent to a different item
+        # than its current display order. Preserve each shown paid amount on confirmation.
+        paid = match_saved_amounts(data, saved, from_gross=True)
+        if paid is not None and sum(paid) == sum(net_lines):
+            net_lines = paid
+    if sum(net_lines) != total:
+        fail("Итог чека должен совпадать с суммой позиций за вычетом скидки")
     if data.purchased_on > today():
         fail("Дата покупки не может быть в будущем")
     splits = defaultdict(int)
@@ -958,8 +1115,9 @@ def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptC
         )
         for item in data.items
     ]
-    for item in items:
-        splits[item.category_id] += minor(item.total)
+    for item, net in zip(items, net_lines, strict=True):
+        if net > 0:
+            splits[item.category_id] += net
     if data.transaction_id:
         tx = owned(db, m.Transaction, data.transaction_id, organization_id, True)
         if (
@@ -1011,6 +1169,8 @@ def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptC
         account.id,
         tx.fx_rate if data.transaction_id else rate_for(data.currency, data.fx_rate),
     )
+    receipt.discount_type = data.discount_type
+    receipt.discount_value = data.discount_value
     receipt.status, receipt.error, receipt.version = "posted", None, receipt.version + 1
     if data.merchant_address is not None:
         receipt.original = {**receipt.original, "merchant_address": data.merchant_address}
@@ -1019,7 +1179,7 @@ def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptC
         receipt.original = {**receipt.original, "review_warnings": receipt.warnings}
         receipt.warnings = []
     db.execute(delete(m.ReceiptItem).where(m.ReceiptItem.receipt_id == receipt.id))
-    for item in items:
+    for item, net in zip(items, net_lines, strict=True):
         db.add(
             m.ReceiptItem(
                 receipt_id=receipt.id,
@@ -1028,7 +1188,8 @@ def confirm_receipt(db, organization_id: str, receipt: m.Receipt, data: ReceiptC
                 quantity=item.quantity,
                 unit=normalized_unit(item.unit),
                 unit_price_minor=minor(item.unit_price),
-                total_minor=minor(item.total),
+                gross_total_minor=minor(item.total) if data.discount_type else None,
+                total_minor=net,
                 category_id=item.category_id,
             )
         )
@@ -1042,9 +1203,13 @@ def create_manual_receipt(db, organization_id: str, data: ManualReceipt) -> dict
     lock_organization(db, organization_id)
     key = "manual:" + str(data.request_key)
     fields = data.model_dump(exclude={"request_key"})
-    signature = hashlib.sha256(
-        json.dumps(data.model_dump(mode="json", exclude={"request_key"}), sort_keys=True).encode()
-    ).hexdigest()
+    signature_fields = data.model_dump(mode="json", exclude={"request_key"})
+    if data.discount_type is None and data.discount_value == 0:
+        # Preserve signatures from clients and receipts created before receipt-level discounts.
+        del signature_fields["discount_type"], signature_fields["discount_value"]
+    else:
+        signature_fields["discount_value"] = format(data.discount_value, ".2f")
+    signature = hashlib.sha256(json.dumps(signature_fields, sort_keys=True).encode()).hexdigest()
     prior = db.scalar(
         select(m.Receipt).where(
             m.Receipt.organization_id == organization_id, m.Receipt.source_key == key
@@ -1079,7 +1244,7 @@ async def process_receipt(receipt_id: str):
 
     with SessionLocal() as db:
         require_lease(db)
-        receipt = db.get(m.Receipt, receipt_id)
+        receipt = db.get(m.Receipt, receipt_id, with_for_update=True)
         if receipt is None or receipt.deleted_at or receipt.status == "posted":
             return
         receipt.status, receipt.error = "processing", None
@@ -1287,8 +1452,8 @@ async def process_receipt(receipt_id: str):
     with SessionLocal() as db:
         require_lease(db)
         lock_organization(db, organization_id)
-        receipt = owned(db, m.Receipt, receipt_id, organization_id, True)
-        if receipt.status == "posted":
+        receipt = db.get(m.Receipt, receipt_id, with_for_update=True)
+        if receipt is None or receipt.deleted_at or receipt.status == "posted":
             return
         receipt.original = {
             "merchant_address": parsed.merchant_address,
@@ -1303,6 +1468,10 @@ async def process_receipt(receipt_id: str):
             "total_verification": total_verification,
             "discount_verification": discount_verification,
         }
+        receipt.discount_type = "amount" if discount_verification else None
+        receipt.discount_value = (
+            Decimal(discount_verification["discount"]) if discount_verification else None
+        )
         receipt.warnings = list(parsed.warnings[:20])
         if warning:
             receipt.warnings = [*receipt.warnings, warning]
@@ -1346,7 +1515,7 @@ async def process_receipt(receipt_id: str):
             ]
         db.execute(delete(m.ReceiptItem).where(m.ReceiptItem.receipt_id == receipt.id))
         classification = category_context(db, organization_id)
-        for line in parsed.items:
+        for index, line in enumerate(parsed.items):
             try:
                 quantity = Decimal(line.quantity)
                 price, total = minor(line.unit_price), minor(line.total)
@@ -1360,7 +1529,12 @@ async def process_receipt(receipt_id: str):
                     or not line.name
                 ):
                     raise ValueError
-                if abs(quantity * price - total) > Decimal("1"):
+                gross = (
+                    discount_verification["original_line_totals"][index]
+                    if discount_verification
+                    else total
+                )
+                if abs(quantity * price - gross) > Decimal("1"):
                     valid = False
                     receipt.warnings = [
                         *receipt.warnings,
@@ -1374,6 +1548,7 @@ async def process_receipt(receipt_id: str):
                         quantity=quantity,
                         unit=normalized_unit(line.unit),
                         unit_price_minor=price,
+                        gross_total_minor=gross if discount_verification else None,
                         total_minor=total,
                         category_id=categorize(
                             db,
@@ -1437,6 +1612,8 @@ async def process_receipt(receipt_id: str):
                     purchased_on=receipt.purchased_on,
                     currency=receipt.currency,
                     total=money(receipt.total_minor),
+                    discount_type=receipt.discount_type,
+                    discount_value=receipt.discount_value or 0,
                     account_id=receipt.account_id,
                     fx_rate=receipt.fx_rate,
                     version=receipt.version,
@@ -1446,7 +1623,7 @@ async def process_receipt(receipt_id: str):
                             "quantity": i["quantity"],
                             "unit": i["unit"],
                             "unit_price": money(i["unit_price_minor"]),
-                            "total": money(i["total_minor"]),
+                            "total": money(i["gross_total_minor"]),
                             "category_id": i["category_id"],
                         }
                         for i in details["items"]

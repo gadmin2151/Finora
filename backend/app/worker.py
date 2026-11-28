@@ -117,7 +117,7 @@ async def _execute_job(job: m.Job):
             safe = t(safe)
             row.status, row.progress = "failed", safe[:200]
             if job.kind == "receipt":
-                receipt = db.get(m.Receipt, job.payload["receipt_id"])
+                receipt = db.get(m.Receipt, job.payload["receipt_id"], with_for_update=True)
                 if receipt and not receipt.deleted_at and receipt.status != "posted":
                     receipt.status, receipt.error = "review", safe
                     receipt.version += 1
@@ -206,7 +206,7 @@ async def job_loop():
                     else "Задача прервана. Повторите её вручную."
                 )
                 if row.status == "failed" and row.kind == "receipt":
-                    receipt = db.get(m.Receipt, row.payload["receipt_id"])
+                    receipt = db.get(m.Receipt, row.payload["receipt_id"], with_for_update=True)
                     if receipt and not receipt.deleted_at and receipt.status != "posted":
                         receipt.status, receipt.error = "review", row.progress
                         receipt.version += 1

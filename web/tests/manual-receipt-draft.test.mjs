@@ -166,3 +166,24 @@ test("a lost committed response can resume the saved draft and retry without a s
   assert.equal(result, "expense-1");
   assert.equal(posted.size, 1);
 });
+
+test("receipt drafts preserve an unfinished discount and reject mixed or unsupported formats", () => {
+  const original = {
+    ...draft(),
+    discountType: "percent",
+    discountValue: "12,",
+  };
+  const storage = memoryStorage();
+  saveManualReceiptDraft(storage, "key", original);
+  assert.deepEqual(readManualReceiptDraft(storage, "key"), original);
+  for (const patch of [
+    { discountType: "other" },
+    { discountValue: 7 },
+    { discountValue: undefined },
+  ]) {
+    assert.equal(
+      parseManualReceiptDraft(JSON.stringify({ ...original, ...patch })),
+      null,
+    );
+  }
+});

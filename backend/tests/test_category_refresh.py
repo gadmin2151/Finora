@@ -86,6 +86,9 @@ def test_wrapped_address_does_not_consume_first_product():
         ("Detergent rufe", "Бытовая химия"),
         ("Шампунь детский", "Гигиена и уход"),
         ("Punga maieu", "Товары для дома"),
+        ("Ulei de măsline", "Крупы, макароны и бакалея"),
+        ("Масло сливочное", "Молочные продукты и яйца"),
+        ("Ulei", None),
         ("Something unknown", None),
         ("Papaya", None),
         ("Steak", None),
@@ -106,6 +109,23 @@ def test_rules_take_priority_over_specific_categories(owner):
         db.add(m.Rule(organization_id=owner["id"], pattern="Red Bull", category_id=custom.id))
         db.flush()
         assert categorize(db, owner["id"], "Red Bull", "Shop", "Продукты") == custom.id
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Ulei pentru motor",
+        "Castrol EDGE 5W-30 4L",
+        "Масло для автомобиля",
+        "Моторное масло 4 л",
+        "Full synthetic engine oil",
+        "Filtru de ulei",
+    ],
+)
+def test_vehicle_product_overrides_incorrect_household_suggestion(owner, name):
+    with SessionLocal() as db:
+        category = categorize(db, owner["id"], name, "Market", "Товары для дома")
+        assert db.get(m.Category, category).name == "Автомобиль"
 
 
 def stored_receipt(owner, account, db, status="posted", currency="MDL", rate=Decimal(1)):
@@ -162,6 +182,19 @@ def stored_receipt(owner, account, db, status="posted", currency="MDL", rate=Dec
         )
     db.flush()
     return receipt, tx
+
+
+def test_refresh_preserves_generated_bill_allocation(client, owner, accounts):
+    with SessionLocal() as db:
+        receipt, tx = stored_receipt(owner, accounts[0], db)
+        receipt.original = {"generated_payment_receipt": True}
+        original_category = tx.category_id
+        db.commit()
+    result = client.post("/api/categories/refresh", json={}).json()
+    assert result["skipped"] == {"bill_category": 1}
+    assert result["receipts_updated"] == 0
+    with SessionLocal() as db:
+        assert set(db.scalars(select(m.ReceiptItem.category_id))) == {original_category}
 
 
 @pytest.mark.parametrize("currency", ["MDL", "EUR"])

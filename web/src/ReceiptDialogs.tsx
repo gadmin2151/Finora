@@ -2,7 +2,12 @@ import { defaultReceiptUnit, unitLabel, canonicalUnit } from "./units";
 import { t, getLocale } from "./i18n";
 import { ReceiptOriginals } from "./ReceiptOriginals";
 import { ReceiptAuthor } from "./ReceiptAuthor";
-import { receiptLineTotal, receiptReviewTotals } from "./receiptAmounts";
+import {
+  receiptDiscountMinor,
+  receiptLineTotal,
+  receiptReviewTotals,
+  type ReceiptDiscountType,
+} from "./receiptAmounts";
 import { moneyMinor, minorDecimal } from "./wallet";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -50,6 +55,7 @@ export function UploadReceipt({ onClose }: { onClose: () => void }) {
   const [mode, setMode] = useState("photo");
   const [files, setFiles] = useState<File[]>([]);
   const [url, setUrl] = useState("");
+  const [reviewRequired, setReviewRequired] = useState(false);
   const [account, setAccount] = useState(
     prefs?.default_account_id ?? accounts.find((a) => !a.archived)?.id ?? "",
   );
@@ -65,6 +71,7 @@ export function UploadReceipt({ onClose }: { onClose: () => void }) {
       if (mode === "link") {
         const result = await send<{ duplicate: boolean }>("/receipts/link", {
           url,
+          review_required: reviewRequired,
           account_id: account || null,
           fx_rate: currency === "MDL" ? null : rate,
         });
@@ -75,6 +82,7 @@ export function UploadReceipt({ onClose }: { onClose: () => void }) {
       const body = new FormData();
       files.forEach((f) => body.append("files", f));
       body.append("account_id", account);
+      body.append("review_required", String(reviewRequired));
       body.append("fx_rate", currency === "MDL" ? "1" : rate);
       const result = await send<{ duplicate: boolean }>(
         "/receipts/upload",
@@ -303,8 +311,18 @@ export function UploadReceipt({ onClose }: { onClose: () => void }) {
               </Field>
             )}
           </div>
+          {prefs?.auto_post && (
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={reviewRequired}
+                onChange={(event) => setReviewRequired(event.target.checked)}
+              />
+              {t("Проверить товары и скидку перед сохранением")}
+            </label>
+          )}
           <div className="notice">
-            {prefs?.auto_post
+            {prefs?.auto_post && !reviewRequired
               ? t(
                   "Проверенный чек запишется автоматически на выбранный счёт. Спорные суммы и возможные дубликаты останутся на проверке.",
                 )
@@ -379,18 +397,20 @@ function ReceiptModeration({
     null,
   );
   const { toast } = useApp();
+  const draft = receipt.status !== "posted";
   const remove = useAction(
     async () => {
       const item = removing?.id;
+      const path = item ? `/items/${item}` : draft ? "/draft" : "";
       await send(
-        `/receipts/${receipt.id}${item ? `/items/${item}` : ""}?version=${receipt.version}`,
+        `/receipts/${receipt.id}${path}?version=${receipt.version}`,
         undefined,
         "DELETE",
       );
       if (!item) onClose();
     },
     () => {
-      toast(t("Учёт и статистика обновлены"));
+      toast(draft ? t("Черновик удалён") : t("Учёт и статистика обновлены"));
       setRemoving(null);
     },
   );
@@ -434,9 +454,11 @@ function ReceiptModeration({
           <p>
             {removing.id
               ? t("Сумма чека, расход и остаток на счёте будут пересчитаны.")
-              : t(
-                  "Чек исчезнет из списка, связанный расход будет отменён.",
-                )}{" "}
+              : draft
+                ? t("Неподтверждённый чек исчезнет из списка.")
+                : t(
+                    "Чек исчезнет из списка, связанный расход будет отменён.",
+                  )}{" "}
             {t("Оригинал и запись об удалении сохранятся в истории сервера.")}
           </p>
           <div className="button-row">
@@ -576,6 +598,14 @@ function ReceiptForm({
   const [enteredTotal, setTotal] = useState(
     receipt.total_minor ? decimal(receipt.total_minor) : "",
   );
+  const [followDiscount, setFollowDiscount] = useState(false);
+  const [discountType, setDiscountType] = useState<ReceiptDiscountType>(
+    savedDraft?.discountType ?? receipt.discount_type ?? "",
+  );
+  const [discountValue, setDiscountValue] = useState(
+    savedDraft?.discountValue ??
+      (receipt.discount_type ? (receipt.discount_value ?? "") : ""),
+  );
   const [account, setAccount] = useState(
     savedDraft?.account ?? receipt.account_id ?? "",
   );
@@ -598,7 +628,7 @@ function ReceiptForm({
             quantity: i.quantity,
             unit: i.unit,
             unit_price: decimal(i.unit_price_minor),
-            total: decimal(i.total_minor),
+            total: decimal(i.gross_total_minor ?? i.total_minor),
             category_id: i.category_id ?? "",
             category_selected: false,
           }))
@@ -615,6 +645,8 @@ function ReceiptForm({
         currency,
         account,
         rate,
+        discountType,
+        discountValue,
         items,
       });
       // Publish the external storage result so quota/permission failures are
@@ -635,6 +667,8 @@ function ReceiptForm({
     currency,
     account,
     rate,
+    discountType,
+    discountValue,
     items,
   ]);
   function leaveManualDraft(close: () => void) {
@@ -649,6 +683,8 @@ function ReceiptForm({
           currency,
           account,
           rate,
+          discountType,
+          discountValue,
           items,
         });
       } catch {
@@ -663,18 +699,58 @@ function ReceiptForm({
     }
     close();
   }
-  const readonly =
-    draftUnreadable ||
-    !isAdmin ||
-    ["posted", "queued", "processing"].includes(receipt.status);
-  const sum = items.reduce(
-    (value, item) => value + (moneyMinor(item.total) ?? 0),
-    0,
+  const editable = manual
+    ? isAdmin
+    : (receipt.status === "review" &&
+        (isAdmin || receipt.created_by === user.id)) ||
+      (receipt.status === "failed" && isAdmin);
+  const readonly = draftUnreadable || !editable;
+  const review = receiptReviewTotals(
+    enteredTotal,
+    items,
+    discountType,
+    discountValue,
   );
-  const total = manual ? minorDecimal(sum) : enteredTotal;
+  const calculatedTotal =
+    review.netMinor === null ? "" : minorDecimal(review.netMinor);
+  const total = manual ? calculatedTotal : enteredTotal;
+  const difference = manual
+    ? review.netMinor === null
+      ? null
+      : 0
+    : review.differenceMinor;
+  const discountInvalid =
+    !!discountType &&
+    review.itemsMinor !== null &&
+    review.discountMinor === null;
+  function changeDiscount(type: ReceiptDiscountType, value: string) {
+    // An independently printed total stays available for comparison. If the
+    // displayed total followed the lines, keep following it after a discount.
+    if (
+      !manual &&
+      review.itemsMinor !== null &&
+      (!enteredTotal ||
+        followDiscount ||
+        review.receiptMinor === review.netMinor ||
+        review.receiptMinor === review.itemsMinor)
+    ) {
+      setFollowDiscount(true);
+      const next = receiptDiscountMinor(review.itemsMinor, type, value);
+      if (next !== null) setTotal(minorDecimal(review.itemsMinor - next));
+    }
+    setDiscountType(type);
+    setDiscountValue(value);
+    setTransaction("");
+  }
   const matches = useQuery({
-    queryKey: ["receipt-matches", date, account, total],
-    enabled: !manual && !readonly && !!account && !!date && Number(total) > 0,
+    queryKey: ["receipt-matches", date.slice(0, 7), account],
+    enabled:
+      isAdmin &&
+      !manual &&
+      !readonly &&
+      !!account &&
+      !!date &&
+      Number(total) > 0,
     queryFn: () =>
       api<{ items: Transaction[] }>(
         `/transactions?month=${date.slice(0, 7)}&account_id=${account}&kind=expense&limit=200`,
@@ -688,30 +764,51 @@ function ReceiptForm({
             "Не удалось прочитать сохранённый черновик. Он не изменён. Закройте окно и попробуйте снова или явно удалите черновик, чтобы начать заново.",
           ),
         );
+      if (discountInvalid)
+        throw new Error(
+          t(
+            "Проверьте скидку. Скидка и сумма к оплате должны быть не меньше 0,01.",
+          ),
+        );
+      if (difference !== 0)
+        throw new Error(t("Проверьте итог чека и суммы товаров."));
       const post = () =>
-        send(manual ? "/receipts/manual" : `/receipts/${receipt.id}/confirm`, {
-          merchant,
-          merchant_address: address,
-          purchased_on: date,
-          currency,
-          total,
-          account_id: account,
-          fx_rate: currency === "MDL" ? null : rate,
-          items: items.map((i) => ({
-            name: i.name,
-            quantity: i.quantity,
-            unit: i.unit,
-            unit_price: i.unit_price,
-            total: i.total,
-            category_id: i.category_id || null,
-          })),
-          ...(manual
-            ? { request_key: requestKey }
-            : {
-                version: receipt.version,
-                transaction_id: transaction || null,
-              }),
-        });
+        send(
+          manual
+            ? "/receipts/manual"
+            : `/receipts/${receipt.id}/${isAdmin ? "confirm" : "review"}`,
+          {
+            merchant,
+            merchant_address: address,
+            purchased_on: date,
+            currency,
+            total,
+            ...(discountType
+              ? {
+                  discount_type: discountType,
+                  discount_value: minorDecimal(moneyMinor(discountValue)!),
+                }
+              : receipt.discount_type
+                ? { discount_type: null, discount_value: "0" }
+                : {}),
+            account_id: account,
+            fx_rate: currency === "MDL" ? null : rate,
+            items: items.map((i) => ({
+              name: i.name,
+              quantity: i.quantity,
+              unit: i.unit,
+              unit_price: i.unit_price,
+              total: i.total,
+              category_id: i.category_id || null,
+            })),
+            ...(manual
+              ? { request_key: requestKey }
+              : {
+                  version: receipt.version,
+                  transaction_id: isAdmin ? transaction || null : null,
+                }),
+          },
+        );
       if (!manual) return post();
       try {
         return await submitManualReceiptDraft(
@@ -725,6 +822,8 @@ function ReceiptForm({
             currency,
             account,
             rate,
+            discountType,
+            discountValue,
             items,
           },
           () => {
@@ -768,8 +867,6 @@ function ReceiptForm({
     },
   );
   const pending = action.isPending || retry.isPending;
-  const review = receiptReviewTotals(total, items);
-  const difference = review.differenceMinor;
   const reviewProblems = [
     ...(!merchant.trim() ? [t("Укажите магазин")] : []),
     ...(!date || date > today() ? [t("Проверьте дату покупки")] : []),
@@ -888,9 +985,7 @@ function ReceiptForm({
       description={
         manual
           ? t("Введите покупки. Фото, QR и банковская операция не нужны.")
-          : t(
-              "Проверьте магазин, дату и итог каждой строки. Скидки должны входить в суммы товаров.",
-            )
+          : t("Проверьте магазин, дату и суммы по оригиналу чека.")
       }
       onClose={() => {
         leaveManualDraft(onClose);
@@ -946,13 +1041,13 @@ function ReceiptForm({
           <strong>{t("Проверка чека")}</strong>
           <p>
             {t(
-              "Итог чека: {0}. Сумма строк: {1}.",
+              "Итог чека: {0}. К оплате по товарам: {1}.",
               review.receiptMinor === null
                 ? "—"
                 : amount(review.receiptMinor, currency),
-              review.itemsMinor === null
+              review.netMinor === null
                 ? "—"
-                : amount(review.itemsMinor, currency),
+                : amount(review.netMinor, currency),
             )}
           </p>
           {difference !== null && difference !== 0 && (
@@ -960,6 +1055,25 @@ function ReceiptForm({
               {t("Разница со строками: {0}", amount(difference, currency))}
             </p>
           )}
+          {!discountType &&
+            difference !== null &&
+            difference < 0 &&
+            review.receiptMinor !== null &&
+            review.receiptMinor > 0 && (
+              <button
+                type="button"
+                className="text-button"
+                disabled={pending}
+                onClick={() =>
+                  changeDiscount("amount", minorDecimal(-difference))
+                }
+              >
+                {t(
+                  "Учесть разницу как скидку · {0}",
+                  amount(-difference, currency),
+                )}
+              </button>
+            )}
           {reviewProblems.length > 0 && (
             <ul>
               {reviewProblems.map((problem) => (
@@ -969,19 +1083,19 @@ function ReceiptForm({
           )}
           <p>
             {t(
-              "Сверьте итоги с оригиналом. Скидки и включённые налоги уже входят в суммы строк; не прибавляйте их повторно.",
+              "Если скидка уже учтена в суммах товаров, укажите только дополнительную скидку на весь чек.",
             )}
           </p>
-          {review.itemsMinor !== null &&
-            review.itemsMinor > 0 &&
+          {review.netMinor !== null &&
+            review.netMinor > 0 &&
             difference !== 0 && (
               <button
                 type="button"
                 className="button secondary"
                 disabled={pending}
-                onClick={() => setTotal(minorDecimal(review.itemsMinor!))}
+                onClick={() => setTotal(calculatedTotal)}
               >
-                {t("Использовать сумму строк")}
+                {t("Использовать рассчитанный итог")}
               </button>
             )}
         </section>
@@ -1124,7 +1238,13 @@ function ReceiptForm({
                             onChange={(v) => change(n, "unit_price", v)}
                           />
                         </Field>
-                        <Field label={t("Итог строки")}>
+                        <Field
+                          label={
+                            discountType
+                              ? t("До скидки на чек")
+                              : t("Итог строки")
+                          }
+                        >
                           <MoneyInput
                             value={i.total}
                             min="0"
@@ -1132,6 +1252,14 @@ function ReceiptForm({
                           />
                         </Field>
                       </div>
+                      {readonly && discountType && receipt.items[n] && (
+                        <small className="muted">
+                          {t(
+                            "После скидки: {0}",
+                            amount(receipt.items[n].total_minor, currency),
+                          )}
+                        </small>
+                      )}
                     </div>
                     {!readonly && (
                       <button
@@ -1160,6 +1288,63 @@ function ReceiptForm({
                   {t("Добавить товар")}
                 </button>
               )}
+              <div className="form-grid receipt-discount">
+                <Field label={t("Скидка на весь чек")}>
+                  <select
+                    value={discountType}
+                    onChange={(e) =>
+                      changeDiscount(e.target.value as ReceiptDiscountType, "")
+                    }
+                  >
+                    <option value="">{t("Без скидки")}</option>
+                    <option value="percent">{t("В процентах")}</option>
+                    <option value="amount">
+                      {t("В валюте чека · {0}", currency)}
+                    </option>
+                  </select>
+                </Field>
+                {discountType && (
+                  <Field
+                    label={
+                      discountType === "percent"
+                        ? t("Скидка, %")
+                        : t("Сумма скидки · {0}", currency)
+                    }
+                  >
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0.01"
+                      max={discountType === "percent" ? "100" : undefined}
+                      required
+                      value={discountValue}
+                      onChange={(e) =>
+                        changeDiscount(discountType, e.target.value)
+                      }
+                    />
+                  </Field>
+                )}
+              </div>
+              {discountType && review.itemsMinor !== null && (
+                <p className="muted" aria-live="polite">
+                  {t("До скидки: {0}", amount(review.itemsMinor, currency))}
+                  {review.discountMinor !== null && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      {t("Скидка: {0}", amount(review.discountMinor, currency))}
+                    </>
+                  )}
+                </p>
+              )}
+              {discountInvalid && discountValue && (
+                <div className="notice warning" role="alert">
+                  {t(
+                    "Проверьте скидку. Скидка и сумма к оплате должны быть не меньше 0,01.",
+                  )}
+                </div>
+              )}
               <div className="receipt-total">
                 <Field label={t("Итого по чеку · {0}", currency)}>
                   {manual ? (
@@ -1169,7 +1354,13 @@ function ReceiptForm({
                       aria-label={t("Итог рассчитан по товарам")}
                     />
                   ) : (
-                    <MoneyInput value={total} onChange={setTotal} />
+                    <MoneyInput
+                      value={total}
+                      onChange={(v) => {
+                        setTotal(v);
+                        setFollowDiscount(false);
+                      }}
+                    />
                   )}
                 </Field>
                 <div
@@ -1191,7 +1382,7 @@ function ReceiptForm({
                   )}
                 </div>
               </div>
-              {!readonly && !manual && (
+              {isAdmin && !readonly && !manual && (
                 <Field
                   label={t("Привязать к существующему расходу (необязательно)")}
                   hint={t(
@@ -1209,7 +1400,7 @@ function ReceiptForm({
                           !tx.receipt_id &&
                           tx.occurred_on === date &&
                           tx.currency === currency &&
-                          tx.amount_minor === Math.round(Number(total) * 100),
+                          tx.amount_minor === moneyMinor(total),
                       )
                       .map((tx) => (
                         <option key={tx.id} value={tx.id}>
@@ -1227,13 +1418,13 @@ function ReceiptForm({
         {manual && (
           <div className="notice">
             {t(
-              "После сохранения чек и товары попадут в аналитику, а сумма спишется с выбранного счёта. Итог считается по строкам; скидку можно учесть в итоге товара.",
+              "После сохранения с выбранного счёта спишется итог чека с учётом скидки.",
             )}
           </div>
         )}
         <ErrorBox error={action.error ?? retry.error} />
         <footer className="modal-footer">
-          {!readonly && !manual && (
+          {isAdmin && !readonly && !manual && (
             <button
               type="button"
               className="button secondary"
@@ -1273,14 +1464,22 @@ function ReceiptForm({
             </button>
           )}
           {!readonly && (
-            <Submit pending={action.isPending}>{t("Сохранить расход")}</Submit>
+            <Submit
+              pending={action.isPending}
+              disabled={difference !== 0 || discountInvalid}
+            >
+              {t("Сохранить расход")}
+            </Submit>
           )}
         </footer>
       </Form>
       {discardDialog}
       {!manual &&
-        isAdmin &&
-        !["queued", "processing"].includes(receipt.status) && (
+        ((receipt.status === "posted" && isAdmin) ||
+          (["queued", "processing", "review", "failed"].includes(
+            receipt.status,
+          ) &&
+            (isAdmin || receipt.created_by === user.id))) && (
           <fieldset disabled={pending}>
             <ReceiptModeration receipt={receipt} onClose={onClose} />
           </fieldset>

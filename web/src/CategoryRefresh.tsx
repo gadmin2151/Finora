@@ -118,6 +118,7 @@ export function CategoryRefresh() {
             <p className="muted" key={reason}>
               {{
                 refund: t("С возвратами — требуют ручной проверки категорий"),
+                bill_category: t("Категория из обязательного платежа"),
                 processing: t("Ещё распознаются"),
                 inactive: t("Без действующей покупки или товаров"),
                 amount_mismatch: t("Требуют сверки сумм"),

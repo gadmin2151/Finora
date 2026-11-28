@@ -25,7 +25,9 @@ from app.schemas import ManualReceipt
 
 
 @pytest.fixture
-def context(owner):
+def context(owner, monkeypatch):
+    # Login cleans expired device sessions before the test body starts.
+    monkeypatch.setattr(m, "now", lambda: NOW)
     return push_context_fixture.__wrapped__(owner)
 
 

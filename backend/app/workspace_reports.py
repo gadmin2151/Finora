@@ -10,6 +10,7 @@ from .analytics import Report, ReportMetric, ReportQuery, ReportRow, currency_va
 from .finance import occurrence_dates, owned, today
 from .i18n import t
 from .receipt_authors import creator_filter
+from .receipt_filters import has_item_in_category
 
 ROW_LIMIT = 20
 KIND_NAMES = {
@@ -338,13 +339,7 @@ def receipt_source(org: str, q: ReportQuery):
             )
         )
     if q.category_id:
-        item = select(m.ReceiptItem.id).where(m.ReceiptItem.receipt_id == receipt.id)
-        item = item.where(
-            m.ReceiptItem.category_id.is_(None)
-            if q.category_id == "uncategorized"
-            else m.ReceiptItem.category_id == q.category_id
-        )
-        source = source.where(item.exists())
+        source = source.where(has_item_in_category(q.category_id))
     return source
 
 

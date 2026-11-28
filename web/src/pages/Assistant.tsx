@@ -29,6 +29,7 @@ import type { Insight, Job, Message, Receipt } from "../types";
 import {
   Badge,
   Empty,
+  Field,
   ErrorBox,
   Loading,
   PageHeading,
@@ -650,14 +651,16 @@ export function Assistant({
 }
 
 export function Receipts() {
-  const { open } = useApp();
+  const { open, categories } = useApp();
   const [search, setSearch] = useState("");
   const [createdBy, setCreatedBy] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [offset, setOffset] = useState(0);
   const params = new URLSearchParams({ search, offset: String(offset) });
   if (createdBy) params.set("created_by", createdBy);
+  if (categoryId) params.set("category_id", categoryId);
   const query = useQuery({
-    queryKey: ["receipts", search, createdBy, offset],
+    queryKey: ["receipts", search, createdBy, categoryId, offset],
     queryFn: ({ signal }) =>
       api<{ items: Receipt[]; total: number }>(`/receipts?${params}`, {
         signal,
@@ -695,6 +698,23 @@ export function Receipts() {
             placeholder={t("Найти магазин")}
           />
         </div>
+        <Field label={t("Категория товара")}>
+          <select
+            value={categoryId}
+            onChange={(event) => {
+              setCategoryId(event.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">{t("Все категории")}</option>
+            <option value="uncategorized">{t("Без категории")}</option>
+            {categories.map((category) => (
+              <option key={category.id} value={category.id}>
+                {category.name}
+              </option>
+            ))}
+          </select>
+        </Field>
         <ReceiptAuthorFilter
           value={createdBy}
           onChange={(value) => {
@@ -767,6 +787,14 @@ export function Receipts() {
                     </span>
                   )}
                 </div>
+                {!!receipt.discount_minor && (
+                  <small>
+                    {t(
+                      "Скидка: {0}",
+                      amount(receipt.discount_minor, receipt.currency),
+                    )}
+                  </small>
+                )}
                 <div className="receipt-card-total">
                   <span>
                     {counted(receipt.items.length, [

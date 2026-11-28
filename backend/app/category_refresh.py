@@ -153,6 +153,10 @@ def refresh_receipt_categories(
         result["skipped"][reason] = result["skipped"].get(reason, 0) + 1
 
     for receipt in receipts:
+        if receipt.original.get("generated_payment_receipt"):
+            # These lines mirror the paid bill's allocations, not recognized product names.
+            skip("bill_category")
+            continue
         if receipt.status not in {"posted", "review"}:
             skip("processing")
             continue
@@ -215,6 +219,28 @@ def refresh_receipt_categories(
                 result["names_repaired"] += int(name != item.name)
                 item.category_id = category
                 item.name, item.normalized_name = name, normalized(name)
+        splits = {category: amount for category, amount in splits.items() if amount > 0}
+        current_allocations = defaultdict(lambda: (0, 0))
+        if tx:
+            for allocation in allocations[tx.id]:
+                amount, base = current_allocations[allocation.category_id]
+                current_allocations[allocation.category_id] = (
+                    amount + allocation.amount_minor,
+                    base + allocation.base_minor,
+                )
+        if tx:
+            # Keep an existing cent when two categories have the same FX rounding
+            # remainder. Changing display order must not move money between categories.
+            splits = dict(
+                sorted(
+                    splits.items(),
+                    key=lambda pair: (
+                        current_allocations.get(pair[0], (0, 0))[1]
+                        - (pair[1] * tx.base_minor // tx.amount_minor)
+                    ),
+                    reverse=True,
+                )
+            )
         bases = apportion_minor(tx.base_minor, list(splits.values())) if tx else []
         expected_allocations = (
             {
@@ -224,14 +250,6 @@ def refresh_receipt_categories(
             if tx
             else {}
         )
-        current_allocations = defaultdict(lambda: (0, 0))
-        if tx:
-            for allocation in allocations[tx.id]:
-                amount, base = current_allocations[allocation.category_id]
-                current_allocations[allocation.category_id] = (
-                    amount + allocation.amount_minor,
-                    base + allocation.base_minor,
-                )
         allocations_changed = bool(tx and expected_allocations != current_allocations)
         if not changes and not merchant and not address and not allocations_changed:
             continue

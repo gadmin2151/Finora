@@ -44,11 +44,20 @@ DAILY_CATEGORIES = [
 ]
 
 DEFAULT_CATEGORIES = [*BASE_CATEGORIES, *DAILY_CATEGORIES]
+DEFAULT_NAMES = {name for name, _, _ in DEFAULT_CATEGORIES}
 BROAD_CATEGORIES = {"Продукты", "Покупки", "Прочее", "Дом", "Здоровье"}
 
 # Ordered from specific to general. Match at a word boundary, never arbitrary
 # substrings: "ceapa" is onion, not "apa" (water), and "tea" is not "steak".
 _VOCABULARY = [
+    (
+        "Автомобиль",
+        r"ulei\s+(?:(?:semi[- ]?)?sintetic\s+)?(?:(?:de|pentru)\s+)?(?:motor|transmisie|cuti[ae]\s+de\s+viteze)|"
+        r"(?:моторн\w*|трансмиссионн\w*|автомобильн\w*)\s+масл\w*|масло\s+(?:моторн\w*|трансмиссионн\w*|автомобильн\w*|(?:для\s+)?(?:двигателя|автомобиля|авто|машины|акпп|кпп))|"
+        r"(?:engine|motor|gear|transmission)\s+oil|(?:sae\s*)?(?:0|5|10|15|20|25)w\s*[-–]?\s*(?:8|12|16|20|30|40|50|60)|"
+        r"filtru\s+(?:de\s+)?ulei|маслян\w*\s+фильтр\w*|oil\s+filter|"
+        r"antigel|antifreeze|антифриз\w*|brake\s+fluid|lichid\s+de\s+frana|тормозн\w*\s+жидкост\w*",
+    ),
     (
         "Сигареты и табак",
         r"tigar\w*|tutun\w*|cigaret\w*|tobacco|terea|heets|iqos|marlboro|winston|kent|camel|vape\w*|сигарет\w*|табак\w*|стик\w*|вейп\w*",
@@ -115,7 +124,7 @@ _VOCABULARY = [
     ),
     (
         "Молочные продукты и яйца",
-        r"lapte|lactat\w*|branza|brinza|cascaval|smantana|iaurt\w*|chefir|unt|oua|milk|cheese|yogurt|eggs|молок\w*|кефир\w*|иогурт\w*|сметан\w*|творог\w*|сыр\w*|яиц\w*|яицо|сливочн\w*\s+масл\w*|сгущ\w*",
+        r"lapte|lactat\w*|branza|brinza|cascaval|smantana|iaurt\w*|chefir|unt|oua|milk|cheese|yogurt|eggs|butter|молок\w*|кефир\w*|иогурт\w*|сметан\w*|творог\w*|сыр\w*|яиц\w*|яицо|сливочн\w*\s+масл\w*|масло\s+сливочн\w*|сгущ\w*",
     ),
     (
         "Рыба и морепродукты",
@@ -131,13 +140,16 @@ _VOCABULARY = [
     ),
     (
         "Крупы, макароны и бакалея",
-        r"orez|hrisca|paste|macaroan\w*|faina|ulei|zahar|sare|ovaz|rice|pasta|flour|sugar|рис|греч\w*|макарон\w*|мука|муки|сахар|соль|овсян\w*|масло\s+(?:подсолнеч\w*|оливков\w*)",
+        r"orez|hrisca|paste|macaroan\w*|faina|ulei\s+(?:(?:de|din)\s+)?(?:floarea[- ]soarelui|masline|rapita|porumb|vegetal)|zahar|sare|ovaz|rice|pasta|flour|sugar|рис|греч\w*|макарон\w*|мука|муки|сахар|соль|овсян\w*|(?:масло\s+(?:подсолнеч\w*|оливков\w*)|(?:подсолнеч\w*|оливков\w*)\s+масло)|(?:olive|sunflower|vegetable)\s+oil",
     ),
     (
         "Овощи и фрукты",
         r"portocal\w*|mandarin\w*|andarin\w*|banan\w*|cartof\w*|ceapa|morcov\w*|rosi[ei]\w*|castrav\w*|mar|mere|lama[ie]\w*|pepene|strugur\w*|capsun\w*|avocado|varza|usturoi|legume|fructe|orange\w*|apple\w*|potato\w*|tomato\w*|onion\w*|апельсин\w*|мандарин\w*|банан\w*|картоф\w*|лук|морков\w*|помидор\w*|томат\w*|огур\w*|яблок\w*|лимон\w*|арбуз\w*|виноград\w*|клубник\w*|капуст\w*|чеснок\w*",
     ),
-    ("Автомобиль", r"benzina|motorina|diesel|бензин\w*|дизел\w*"),
+    (
+        "Автомобиль",
+        r"benzina|motorina|diesel|бензин\w*|дизел\w*",
+    ),
     (
         "Связь и подписки",
         r"plata\s+servicii|abonament\w*|internet|google\s*\*?\s*(?:play|console)|netflix|spotify|интернет|подписк\w*",

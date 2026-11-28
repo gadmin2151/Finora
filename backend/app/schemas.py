@@ -286,6 +286,8 @@ class ReceiptInput(Strict):
     purchased_on: date
     currency: Currency = "MDL"
     total: Money = Field(gt=0, le=1000000000)
+    discount_type: Literal["percent", "amount"] | None = None
+    discount_value: Money = Field(default=Decimal(0), ge=0, le=1000000000, decimal_places=2)
     account_id: str
     fx_rate: Decimal | None = Field(default=None, gt=0, le=100000)
     items: list[ReceiptLineInput] = Field(min_length=1, max_length=200)

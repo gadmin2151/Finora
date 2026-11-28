@@ -220,6 +220,7 @@
 .receipt-toolbar > .search-field {
   flex: 1 1 240px;
 }
+.receipt-toolbar > .field,
 .receipt-toolbar > .receipt-author-filter {
   flex: 1 1 220px;
   max-width: 320px;
@@ -391,4 +392,8 @@
   .compact .report-metrics dd {
     font-size: 15px;
   }
+}
+
+.receipt-discount {
+  margin-top: 18px;
 }

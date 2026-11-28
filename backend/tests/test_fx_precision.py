@@ -100,7 +100,9 @@ def test_receipt_confirmation_retry_uses_stored_precision(client, categories, le
         elif legacy == "zero":
             row.fx_rate, tx.fx_rate, tx.base_minor = Decimal(0), Decimal(0), 0
             body["fx_rate"] = "0.000000001"
-            original = s.ManualReceipt(**body).model_dump(mode="json", exclude={"request_key"})
+            original = s.ManualReceipt(**body).model_dump(
+                mode="json", exclude={"request_key", "discount_type", "discount_value"}
+            )
             row.original = {
                 **row.original,
                 "manual_signature": hashlib.sha256(

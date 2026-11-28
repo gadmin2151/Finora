@@ -151,6 +151,22 @@ def delete_receipt(
     return {"ok": True}
 
 
+@router.delete("/receipts/{key}/draft")
+def discard_receipt_draft(
+    key: str,
+    request: Request,
+    version: int = Query(ge=1),
+    org: m.Organization = SCOPE,
+    actor: m.User = Depends(current_user),
+    db: Session = DB,
+):
+    moderation.discard_draft(
+        db, org.id, key, version, actor.id, request.state.membership.role == "admin"
+    )
+    db.commit()
+    return {"ok": True}
+
+
 @router.delete("/receipts/{key}/items/{item_id}")
 def delete_item(
     key: str,

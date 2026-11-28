@@ -298,3 +298,61 @@ def test_concurrent_retry_serialized(client, accounts):
     assert all(r.status_code == 200 for r in results)
     assert len({r.json()["id"] for r in results}) == 1
     assert client.get("/api/accounts").json()[0]["balance_minor"] == -100
+
+
+@pytest.mark.parametrize(("currency", "rate"), [("MDL", "1"), ("EUR", "19.25")])
+@pytest.mark.parametrize("pick_category", [False, True])
+def test_successive_partial_refunds_use_remaining_category_cents(
+    client, accounts, categories, currency, rate, pick_category
+):
+    from sqlalchemy import select
+
+    from app import models as m
+    from app.db import SessionLocal
+
+    account = (
+        accounts[0]["id"]
+        if currency == "MDL"
+        else client.post("/api/accounts", json={"name": "EUR", "currency": currency}).json()["id"]
+    )
+    ids = [c["id"] for c in categories[:2]]
+    expense = post_tx(
+        client,
+        account,
+        amount="0.02",
+        fx_rate=rate,
+        splits=[{"category_id": cat, "amount": "0.01"} for cat in ids],
+    )
+    refund = dict(kind="refund", refund_of=expense["id"], amount="0.01", fx_rate=rate)
+    # A manual category or a later automatic decision can consume the first cent.
+    chosen = {"category_id": ids[1]} if pick_category else {}
+    partial = post_tx(client, account, **refund, **chosen)
+    second = post_tx(client, account, **refund)
+    with SessionLocal() as db:
+        shares = {
+            key: db.scalar(
+                select(m.Allocation.category_id).where(m.Allocation.transaction_id == key)
+            )
+            for key in (partial["id"], second["id"])
+        }
+        assert set(shares.values()) == set(ids)
+        if pick_category:
+            assert shares[partial["id"]] == ids[1]
+        assert sorted(db.scalars(select(m.Posting.amount_minor))) == [-2, 1, 1]
+        assert sorted(db.scalars(select(m.Allocation.amount_minor))) == [1, 1, 1, 1]
+        assert partial["base_minor"] == second["base_minor"] == (19 if currency == "EUR" else 1)
+    assert (
+        next(a for a in client.get("/api/accounts").json() if a["id"] == account)["balance_minor"]
+        == 0
+    )
+    assert client.delete(f"/api/transactions/{partial['id']}?version=1").status_code == 200
+    replacement = post_tx(client, account, **refund)
+    with SessionLocal() as db:
+        assert (
+            db.scalar(
+                select(m.Allocation.category_id).where(
+                    m.Allocation.transaction_id == replacement["id"]
+                )
+            )
+            == shares[partial["id"]]
+        )

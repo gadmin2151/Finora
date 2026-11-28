@@ -154,6 +154,7 @@ def current_organization(
             "/api/receipts/{key}/comments",
             "/api/receipts/{key}/accept",
             "/api/receipts/{key}/review",
+            "/api/receipts/{key}/draft",
             "/api/receipts/{key}/originals",
         }
         admin_read = path.startswith(("/api/ai/", "/api/audit", "/api/export", "/api/rules"))
