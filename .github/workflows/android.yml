@@ -7,6 +7,11 @@ on:
   pull_request:
     paths: ['android/**', 'scripts/*android*.py', '.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      signed_release:
+        description: Require a signed release with production Firebase configuration
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,28 +37,66 @@ jobs:
       - name: Install Android SDK platform
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
       - name: Check and build release
+        id: build
         working-directory: android
         env:
-          KEYSTORE_BASE64: ${{ secrets.FINORA_KEYSTORE_BASE64 }}
-          FINORA_STORE_PASSWORD: ${{ secrets.FINORA_STORE_PASSWORD }}
-          FINORA_KEY_PASSWORD: ${{ secrets.FINORA_KEY_PASSWORD }}
+          REQUIRE_SIGNED: ${{ inputs.signed_release == true }}
+          KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.FINORA_KEYSTORE_BASE64 || '' }}
+          FINORA_STORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.FINORA_STORE_PASSWORD || '' }}
+          FINORA_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.FINORA_KEY_PASSWORD || '' }}
+          FIREBASE_CLIENT_BASE64: ${{ github.event_name != 'pull_request' && secrets.FINORA_GOOGLE_SERVICES_JSON_BASE64 || '' }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          set -euo pipefail
+          umask 077
+          gradle_options=()
+          kind=unsigned
+          if [[ -n "$KEYSTORE_BASE64" || "$REQUIRE_SIGNED" == true ]]; then
+            : "${KEYSTORE_BASE64:?Signed build requires FINORA_KEYSTORE_BASE64}"
+            : "${FINORA_STORE_PASSWORD:?Missing keystore password}"
+            : "${FINORA_KEY_PASSWORD:?Missing key password}"
+            : "${FIREBASE_CLIENT_BASE64:?Signed build requires FINORA_GOOGLE_SERVICES_JSON_BASE64}"
             export FINORA_KEYSTORE="$RUNNER_TEMP/finora.p12"
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$FINORA_KEYSTORE"
-            chmod 600 "$FINORA_KEYSTORE"
+            kind=signed
           fi
-          ./gradlew --no-daemon --console=plain checkKotlinFormat :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:lintRelease :app:assembleRelease :app:bundleRelease
+          if [[ -n "$FIREBASE_CLIENT_BASE64" ]]; then
+            printf '%s' "$FIREBASE_CLIENT_BASE64" | base64 --decode > app/google-services.json
+            jq -e '
+              (.project_info.project_id | type == "string" and length > 0) and
+              (.project_info.project_number | type == "string" and length > 0) and
+              any(.client[]; .client_info.android_client_info.package_name == "work.gadmin.finora"
+                and (.client_info.mobilesdk_app_id | type == "string" and length > 0)
+                and any(.api_key[]; .current_key | type == "string" and length > 0))
+            ' app/google-services.json > /dev/null 2>&1 || { echo 'Invalid Finora Firebase client configuration' >&2; exit 1; }
+          else
+            # The Google Services plugin supports builds without registration for offline QA.
+            cat > "$RUNNER_TEMP/finora-unsigned.gradle" <<'GRADLE'
+          allprojects {
+              plugins.withId("com.google.gms.google-services") {
+                  def config = extensions.getByName("googleServices")
+                  config.missingGoogleServicesStrategy = Enum.valueOf(config.missingGoogleServicesStrategy.getClass(), "IGNORE")
+              }
+          }
+          GRADLE
+            gradle_options+=(--init-script "$RUNNER_TEMP/finora-unsigned.gradle")
+          fi
+          ./gradlew --no-daemon --console=plain "${gradle_options[@]}" checkKotlinFormat :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:lintRelease :app:assembleRelease :app:bundleRelease
           python3 ../scripts/check-android-release.py
+          if [[ "$kind" == signed ]]; then
+            python3 ../scripts/build-android-update-manifest.py app/build/outputs/apk/release/app-release.apk \
+              --output app/build/outputs/update-v2.json
+          fi
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: finora-android
+          name: finora-android-${{ steps.build.outputs.kind }}
           path: |
             android/app/build/outputs/apk/release/*.apk
             android/app/build/outputs/bundle/release/*.aab
+            android/app/build/outputs/update-v2.json
             android/app/build/outputs/mapping/release/mapping.txt
             android/app/build/reports/lint-results-release.html
             android/app/build/test-results/testDebugUnitTest/*.xml
-      - name: Remove temporary signing key
+      - name: Remove temporary release inputs
         if: always()
-        run: rm -f "$RUNNER_TEMP/finora.p12"
+        run: rm -f "$RUNNER_TEMP/finora.p12" "$RUNNER_TEMP/finora-unsigned.gradle" android/app/google-services.json
