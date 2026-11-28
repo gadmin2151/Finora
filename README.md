@@ -23,6 +23,16 @@
 
 ---
 
+## Receipt discounts and categories in 1.23 · 28 November 2026
+
+The website and Android 1.23.0 are live. A verified encrypted backup covers the database and receipt files. The migration added discount fields, and the existing financial records matched their pre-migration checksums.
+
+Enter a receipt-wide percentage or fixed amount in the receipt currency. A 250 MDL basket with a 20 MDL discount charges 230 MDL. Finora distributes the saving across items so category totals reflect what you paid. On the web, use **Receipt discount** when entering or reviewing a receipt. On Android, authors can also delete their own unconfirmed receipt from its detail screen. Organization administrators can delete any unconfirmed receipt in the selected organization.
+
+The receipt list's category filter matches individual products, including those in mixed baskets. Motor oil marked `5W-30` belongs in **Автомобиль**. To reclassify earlier purchases, an organization administrator can open **Settings → Categories and rules → Recategorize receipts** on the website.
+
+**Moving from 1.22 or earlier requires a fresh install.** Before uninstalling, send any phone-only photo drafts, save unfinished manual receipts and confirm they appear on the website. Android removes local drafts and the saved login during uninstall. Install the 1.23 APK and sign in to the same server and organization to see your server-side receipts. [Android 1.23.0 APK (code 37)](https://finora.gadmin.work/assets/mobile/finora-1.23.0.apk) · [Signing and installation details](docs/ANDROID-UPDATES.md).
+
 ## Required expenses and debt cards · 12 October 2026
 
 **The website and Android 1.22.0 (`versionCode 36`) are published.** Paid recurring expenses now appear as marked manual receipts in category details and purchase statistics, including historical payments without charging them again. Open a debt card to view receipt-style movements with amounts, times and comments, and add a comment when increasing or repaying it. [Download APK](https://finora.gadmin.work/assets/mobile/finora-1.22.0.apk) · [Checks and deployment](docs/REQUIRED-EXPENSES-DEBT-122.md).

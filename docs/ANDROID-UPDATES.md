@@ -1,50 +1,49 @@
 # Android updater: local implementation and publication contract
 
-The published **1.16.0 / code 30** APK is unchanged. Its source snapshot is
-`.local/native-20261010/published-source-1.16.0/source.tar.gz`; the adjacent manifest
-binds source file hashes, APK SHA-256 and the release signing certificate.
-Archive SHA-256: `0fe86c37fb44e4fff24ba25e3ee1abecdfc89bbb2fa68eba2dac886e82ca35b3`.
-This snapshot includes documentation/tests completed after the release build; it is
-provenance for the reviewed working tree, not a claim of reproducible APK bytes.
+## Android 1.23 signing change
 
-The next APK contains a Profile → App updates card. Checking, downloading and
-installing are separate explicit actions. Download progress, cancel and retry are
-visible. A missing channel is shown as unavailable; no automatic finance login,
-background installation or browser fallback is used.
+Android 1.23.0 (code 37) uses a new signing certificate for the existing package `work.gadmin.finora`. Android requires a one-time reinstall for users moving from 1.22.0 or earlier. Before uninstalling, upload phone-only photo drafts, finish saving manual receipts and check that the receipts appear on the website in your organization. Uninstalling clears private drafts and the saved login. Download the release APK, remove the previous app, install the downloaded APK and sign back in to the same Finora server and organization. [Release APK](https://finora.gadmin.work/assets/mobile/finora-1.23.0.apk).
 
-## Static manifest (not published)
+| Installed app | Manifest | Trusted certificate SHA-256 |
+| --- | --- | --- |
+| Updater through 1.22.0 | `/assets/mobile/update.json` | `3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0` |
+| 1.23.0 onward | `/assets/mobile/update-v2.json` | `f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d` |
 
-Fixed URL: `https://finora.gadmin.work/assets/mobile/update.json`.
-No new backend endpoint, credentials, database table or migration is needed.
+Keep the legacy manifest pointing to its last release signed by the old key. Starting with 1.23, use **Profile → App updates** for later APKs signed with the new key. The user checks for the update, downloads it and confirms installation in Android.
+
+## Static manifest
+
+For the new channel the fixed URL is `https://finora.gadmin.work/assets/mobile/update-v2.json`.
 A separate OkHttp client uses Android system CA validation, no auth headers/cookies,
 and rejects redirects. Both manifest and APK must stay on the fixed official HTTPS
 origin. Custom finance server settings do not override the release channel.
+
+The 1.23.0 manifest contains the following release identity.
 
 ```json
 {
   "schemaVersion": 1,
   "packageName": "work.gadmin.finora",
-  "versionCode": 31,
-  "versionName": "1.17.0",
+  "versionCode": 37,
+  "versionName": "1.23.0",
   "minSdk": 26,
-  "apkUrl": "https://finora.gadmin.work/assets/mobile/finora-1.17.0.apk",
-  "sizeBytes": 123456789,
-  "sha256": "<64 lowercase hexadecimal characters>",
-  "signingCertificateSha256": "3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0",
-  "releaseNotes": "User-visible changes"
+  "apkUrl": "https://finora.gadmin.work/assets/mobile/finora-1.23.0.apk",
+  "sizeBytes": 172698451,
+  "sha256": "7b5b7a1ac5e20db227f72287ae4eefb6f9350b122c03dfe03ac82d9c2efa1bec",
+  "signingCertificateSha256": "f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d",
+  "releaseNotes": "Скидки в чеках, поиск чеков по категории, удаление неподтверждённых чеков."
 }
 ```
 
-The values above are a contract example, **not an existing 1.17.0 release**.
-Generate actual values from the final signed APK with:
+Generate the manifest directly from the final signed artifact for each release.
 
 ```sh
 python scripts/build-android-update-manifest.py artifacts/android/finora-VERSION.apk \
-  --output artifacts/android/update-VERSION.json --release-notes 'Release changes'
+  --output artifacts/android/update-v2.json --release-notes 'Release changes'
 ```
 
 The generator runs apksigner verification and reads package/version/minSDK from
-the APK. It accepts only the existing release certificate, computes size/hash,
+the APK. It accepts only the 1.23 channel certificate, computes size/hash,
 creates a new local output, and never publishes. Only the public certificate digest
 belongs in the manifest; the signing private key is never included.
 
@@ -70,15 +69,13 @@ belongs in the manifest; the signing private key is never included.
   its final verification and asks the user to confirm. Device policy/developer
   verification can prevent installation; this app does not bypass it.
 
-APK signer rotation is deliberately unsupported by this initial contract. Changing
-that trust anchor requires a separate reviewed migration of the installed client.
-
-## Controlled publication later
+## Publishing subsequent releases
 
 Prepare and test the new signed APK first. After explicit publication authorization,
 publish its immutable versioned filename, verify a full HTTPS GET, then atomically
-replace the small update.json pointer. Preserve old APKs. Manifest must reference
-only the verified published bytes. Give update.json a short/no-cache policy in the
+replace the small `update-v2.json` pointer. Preserve old APKs and the separate
+legacy manifest. The new manifest must reference only the verified published bytes.
+Give the manifest a short/no-cache policy in the
 existing serving layer if already supported; otherwise document cache delay before
 changing server configuration. No runtime service restarts are required by this
 proposal. The 1.17 manifest was published and verified on 2026-10-10; subsequent releases
@@ -87,6 +84,15 @@ follow this same readback procedure.
 Official references: [PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager),
 [SigningInfo](https://developer.android.com/reference/android/content/pm/SigningInfo),
 [secure FileProvider sharing](https://developer.android.com/training/secure-file-sharing/setup-sharing).
+
+## Historical 1.16.0 build
+
+The published **1.16.0 / code 30** APK is unchanged. Its source snapshot is
+`.local/native-20261010/published-source-1.16.0/source.tar.gz`; the adjacent manifest
+binds source file hashes, APK SHA-256 and the release signing certificate.
+Archive SHA-256: `0fe86c37fb44e4fff24ba25e3ee1abecdfc89bbb2fa68eba2dac886e82ca35b3`.
+This snapshot includes documentation/tests completed after the release build; it is
+provenance for the reviewed working tree, not a claim of reproducible APK bytes.
 
 ## Historical 1.17.0 candidate
 
