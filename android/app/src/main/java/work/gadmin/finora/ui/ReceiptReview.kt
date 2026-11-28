@@ -11,7 +11,9 @@ import androidx.compose.ui.unit.dp
 import work.gadmin.finora.AppState
 import work.gadmin.finora.FinoraViewModel
 import work.gadmin.finora.data.Receipt
+import work.gadmin.finora.data.ReceiptForm
 import work.gadmin.finora.data.money
+import work.gadmin.finora.data.receiptReviewSummary
 import work.gadmin.finora.localization.Message
 import work.gadmin.finora.localization.tr
 
@@ -27,14 +29,21 @@ fun ReceiptReview(state: AppState, receipt: Receipt, vm: FinoraViewModel) {
         }
     var menu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
-    val canAccept = state.organization?.isAdmin == true || receipt.created_by == state.user?.id
+    val canAccept =
+        state.organization?.isAdmin == true ||
+            state.user?.id?.let { it == receipt.created_by } == true
+    val summary =
+        receiptReviewSummary(
+            ReceiptForm.from(receipt, accounts),
+            accounts,
+        )
     val complete =
         receipt.items.isNotEmpty() &&
             receipt.total_minor != null &&
             receipt.total_minor > 0 &&
             receipt.purchased_on != null &&
             receipt.merchant.isNotBlank() &&
-            receipt.items.sumOf { it.total_minor } == receipt.total_minor
+            summary.differenceMinor == 0L
     Surface(shape = RoundedCornerShape(24.dp), color = SurfaceColor) {
         Column(
             Modifier.fillMaxWidth().padding(20.dp),
@@ -102,11 +111,28 @@ fun ReceiptReview(state: AppState, receipt: Receipt, vm: FinoraViewModel) {
                         if (receipt.items.isEmpty()) add(tr(Message.ADD_RECEIPT_ITEMS))
                         if (receipt.total_minor == null || receipt.total_minor <= 0)
                             add(tr(Message.ENTER_THE_RECEIPT_TOTAL))
-                        else if (
-                            receipt.items.isNotEmpty() &&
-                                receipt.items.sumOf { it.total_minor } != receipt.total_minor
-                        )
+                        else if (receipt.items.isNotEmpty() && summary.differenceMinor != 0L)
                             add(tr(Message.THE_ITEM_SUM_DIFFERS_FROM_THE_RECEIPT_TOTAL))
+                    }
+                    summary.differenceMinor
+                        ?.takeIf { it != 0L }
+                        ?.let {
+                            Text(
+                                tr(
+                                    Message.REVIEW_TOTAL_DIFFERENCE,
+                                    (if (it > 0) "+" else "") + money(it, receipt.currency),
+                                ),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    summary.suggestedDiscountMinor?.let {
+                        OutlinedButton(
+                            { vm.editReceipt(true, it) },
+                            Modifier.fillMaxWidth(),
+                            enabled = !state.busy,
+                        ) {
+                            Text(tr(Message.APPLY_DIFFERENCE_DISCOUNT, money(it, receipt.currency)))
+                        }
                     }
                     Text(
                         problems.joinToString(" ") + tr(Message.TAP_EDIT_DETAILS_AND_ITEMS),

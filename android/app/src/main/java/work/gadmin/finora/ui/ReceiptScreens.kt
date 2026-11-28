@@ -21,6 +21,8 @@ import work.gadmin.finora.localization.tr
 
 @Composable
 fun ReceiptsScreen(state: AppState, vm: FinoraViewModel) {
+    val unfiltered =
+        state.search.isBlank() && state.receiptAuthorId == null && state.receiptCategoryId == null
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
@@ -62,17 +64,31 @@ fun ReceiptsScreen(state: AppState, vm: FinoraViewModel) {
                 onChange = vm::receiptAuthor,
             )
         }
+        item {
+            val choices =
+                listOf(
+                    null to tr(Message.ALL_CATEGORIES),
+                    "uncategorized" to tr(Message.UNCATEGORIZED),
+                ) + state.categories.map { it.id to it.name }
+            ChoiceField(
+                tr(Message.CATEGORY),
+                choices.firstOrNull { it.first == state.receiptCategoryId }?.second
+                    ?: tr(Message.ALL_CATEGORIES),
+                choices,
+                !state.busy,
+                vm::receiptCategory,
+            )
+        }
         if (state.receiptsLoading && !state.refreshing)
             item { BrandLoading(tr(Message.LOADING_YOUR_RECEIPTS), compact = true) }
         if (state.receipts.isEmpty() && !state.receiptsLoading)
             item {
                 EmptyState(
-                    if (state.search.isBlank() && state.receiptAuthorId == null)
-                        tr(Message.YOUR_FIRST_RECEIPT_IS_A_FRESH_START)
+                    if (unfiltered) tr(Message.YOUR_FIRST_RECEIPT_IS_A_FRESH_START)
                     else tr(Message.NOTHING_FOUND),
-                    if (state.search.isBlank() && state.receiptAuthorId == null)
+                    if (unfiltered)
                         tr(Message.SCAN_A_QR_CODE_OR_PHOTOGRAPH_A_PURCHASE_IT_WILL_APPEAR_HER)
-                    else tr(Message.TRY_ANOTHER_STORE_NAME),
+                    else tr(Message.RECEIPT_FILTER_HINT),
                 )
                 PrimaryButton(
                     tr(Message.ADD_RECEIPT),
@@ -170,6 +186,31 @@ fun ReceiptDetailScreen(state: AppState, vm: FinoraViewModel) {
     var category by rememberSaveable(state.detailId) { mutableStateOf<String?>(null) }
     var categoriesOpen by remember { mutableStateOf(false) }
     val receipt = state.detail
+    var deleteVersion by rememberSaveable(state.detailId) { mutableStateOf<Int?>(null) }
+    if (
+        receipt != null &&
+            deleteVersion != null &&
+            receipt.canDeleteDraft(state.user?.id, state.organization?.isAdmin == true)
+    ) {
+        AlertDialog(
+            onDismissRequest = { deleteVersion = null },
+            title = { Text(tr(Message.DELETE_PENDING_RECEIPT)) },
+            text = { Text(tr(Message.DELETE_RECEIPT_PROMPT, receipt.title)) },
+            confirmButton = {
+                TextButton(
+                    {
+                        val version = deleteVersion ?: return@TextButton
+                        deleteVersion = null
+                        vm.deleteReceiptDraft(receipt.id, version)
+                    },
+                    enabled = !state.busy,
+                ) {
+                    Text(tr(Message.DELETE))
+                }
+            },
+            dismissButton = { TextButton({ deleteVersion = null }) { Text(tr(Message.CANCEL)) } },
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
@@ -216,6 +257,30 @@ fun ReceiptDetailScreen(state: AppState, vm: FinoraViewModel) {
                         ?: tr(Message.CALCULATING_TOTAL),
                     style = MaterialTheme.typography.headlineLarge,
                 )
+                if (receipt.discount_minor > 0) {
+                    receipt.subtotal_minor?.let {
+                        Text(
+                            tr(Message.REVIEW_ITEM_TOTAL, money(it, receipt.currency)),
+                            color = Muted,
+                        )
+                    }
+                    val reduction = money(receipt.discount_minor, receipt.currency)
+                    val label =
+                        if (receipt.discount_type == "percent")
+                            "${receipt.discount_value}% · $reduction"
+                        else reduction
+                    Text(tr(Message.DISCOUNT_APPLIED, label), color = Green)
+                }
+                if (receipt.canDeleteDraft(state.user?.id, state.organization?.isAdmin == true)) {
+                    TextButton(
+                        { deleteVersion = receipt.version },
+                        enabled = !state.busy && !state.detailLoading,
+                    ) {
+                        LineIcon(Glyph.TRASH, size = 16.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr(Message.DELETE_PENDING_RECEIPT))
+                    }
+                }
             }
             if (receipt.isProcessing)
                 item {

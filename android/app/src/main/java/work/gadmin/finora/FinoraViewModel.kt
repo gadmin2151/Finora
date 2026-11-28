@@ -52,6 +52,7 @@ data class AppState(
     val camera: CameraMode? = null,
     val receiptPageUrl: String? = null,
     val editingReceipt: Boolean = false,
+    val suggestedReceiptDiscount: Long? = null,
     val manualReceiptKey: String? = null,
     val manualReceiptDraft: ManualReceiptDraft? = null,
     val manualDraftSaved: Boolean = true,
@@ -71,6 +72,7 @@ data class AppState(
     val receiptCount: Int = 0,
     val receiptAuthors: List<ReceiptAuthor> = emptyList(),
     val receiptAuthorId: String? = null,
+    val receiptCategoryId: String? = null,
     val search: String = "",
     val receiptsLoading: Boolean = false,
     val purchaseCategory: Category? = null,
@@ -808,11 +810,16 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
         loadDashboard()
     }
 
-    fun editReceipt(editing: Boolean) {
+    fun editReceipt(editing: Boolean, discountMinor: Long? = null) {
         if (!mutable.value.busy) {
             refresh.cancel()
             mutable.update {
-                it.copy(editingReceipt = editing, manualReceiptKey = null, error = null)
+                it.copy(
+                    editingReceipt = editing,
+                    suggestedReceiptDiscount = discountMinor,
+                    manualReceiptKey = null,
+                    error = null,
+                )
             }
         }
     }
@@ -974,11 +981,16 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
         loadReceipts(debounce = true)
     }
 
-    fun receiptAuthor(value: String?) {
+    fun receiptCategory(value: String?) = receiptFilters(mutable.value.receiptAuthorId, value)
+
+    fun receiptAuthor(value: String?) = receiptFilters(value, mutable.value.receiptCategoryId)
+
+    private fun receiptFilters(authorId: String?, categoryId: String?) {
         refresh.cancel()
         mutable.update {
             it.copy(
-                receiptAuthorId = value,
+                receiptAuthorId = authorId,
+                receiptCategoryId = categoryId,
                 receipts = emptyList(),
                 receiptCount = 0,
                 lastRefreshedAt = null,
@@ -1119,6 +1131,37 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
             )
         onSuccess()
         openReceipt(current.detailId)
+    }
+
+    fun deleteReceiptDraft(id: String, version: Int) = writeAction {
+        val current = mutable.value
+        val org = current.organization ?: return@writeAction
+        val receipt = current.detail ?: return@writeAction
+        if (receipt.id != id || !receipt.canDeleteDraft(current.user?.id, org.isAdmin))
+            return@writeAction
+        try {
+            requireNotNull(api).deleteReceiptDraft(org.id, id, version)
+        } catch (error: ApiException) {
+            if (error.code in setOf(403, 404, 409) && mutable.value.organization?.id == org.id) {
+                if (mutable.value.detailId == id) openReceipt(id)
+                loadReceipts()
+            }
+            throw error
+        }
+        if (mutable.value.organization?.id != org.id || mutable.value.user?.id != current.user?.id)
+            return@writeAction
+        if (mutable.value.detailId == id) closeDetail()
+        mutable.update {
+            it.copy(
+                receipts = it.receipts.filterNot { row -> row.id == id },
+                receiptCount =
+                    if (it.receipts.any { row -> row.id == id })
+                        (it.receiptCount - 1).coerceAtLeast(0)
+                    else it.receiptCount,
+                notice = tr(Message.PENDING_RECEIPT_DELETED),
+            )
+        }
+        loadReceipts()
     }
 
     fun retryReceipt() = writeAction {
@@ -1672,6 +1715,7 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
                 current.search,
                 if (more) current.receipts.size else 0,
                 current.receiptAuthorId,
+                current.receiptCategoryId,
             )
         }
         val authors = if (more) null else async { client.receiptAuthors(org) }
@@ -1682,7 +1726,8 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
             if (
                 it.organization?.id != org ||
                     it.search != current.search ||
-                    it.receiptAuthorId != current.receiptAuthorId
+                    it.receiptAuthorId != current.receiptAuthorId ||
+                    it.receiptCategoryId != current.receiptCategoryId
             )
                 it
             else

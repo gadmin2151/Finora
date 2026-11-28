@@ -48,6 +48,7 @@ data class ReceiptItem(
     val unit_price_minor: Long,
     val total_minor: Long,
     val category_id: String? = null,
+    val gross_total_minor: Long? = null,
 )
 
 @Serializable
@@ -95,7 +96,17 @@ data class Receipt(
     val created_at: String,
     val items: List<ReceiptItem> = emptyList(),
     val mandatory_payment: MandatoryPayment? = null,
+    val subtotal_minor: Long? = null,
+    val discount_minor: Long = 0,
+    val discount_type: String? = null,
+    val discount_value: String = "0",
 ) {
+    fun canDeleteDraft(userId: String?, orgAdmin: Boolean): Boolean =
+        userId != null &&
+            (orgAdmin || created_by == userId) &&
+            status in setOf("queued", "processing", "review", "failed") &&
+            transaction_id == null
+
     val isProcessing: Boolean
         get() = status == "queued" || status == "processing"
 

@@ -18,9 +18,9 @@ data class UpdateManifest(
 )
 
 object UpdatePolicy {
-    const val MANIFEST_URL = "https://finora.gadmin.work/assets/mobile/update.json"
+    const val MANIFEST_URL = "https://finora.gadmin.work/assets/mobile/update-v2.json"
     const val PACKAGE_NAME = "work.gadmin.finora"
-    const val CERTIFICATE = "3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0"
+    const val CERTIFICATE = "f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d"
     const val MAX_APK_BYTES = 512L * 1024 * 1024
     const val MAX_MANIFEST_BYTES = 64 * 1024
 

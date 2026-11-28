@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import work.gadmin.finora.AppState
@@ -40,7 +39,20 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
                 if (manual)
                     state.manualReceiptDraft?.form
                         ?: ReceiptForm.manual(state.paymentAccounts, state.draft.accountId)
-                else ReceiptForm.from(requireNotNull(receipt), state.paymentAccounts)
+                else {
+                    val original = ReceiptForm.from(requireNotNull(receipt), state.paymentAccounts)
+                    state.suggestedReceiptDiscount?.let { expected ->
+                        if (
+                            receiptReviewSummary(original, state.paymentAccounts)
+                                .suggestedDiscountMinor == expected
+                        )
+                            original.copy(
+                                discountType = "amount",
+                                discountValue = editableMoney(expected),
+                            )
+                        else original
+                    } ?: original
+                }
             )
         }
     var error by remember { mutableStateOf<String?>(null) }
@@ -56,10 +68,10 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
     val sum = form.lineSum()
     val review = receiptReviewSummary(form, state.paymentAccounts)
     val enabled = !state.busy
-    fun changeItems(items: List<ReceiptLineForm>) {
-        val next = form.copy(items = items)
-        form = if (manual) next.copy(total = next.lineSum()?.toPlainString() ?: "") else next
+    fun updatePricing(next: ReceiptForm) {
+        form = if (manual) next.copy(total = next.computedTotal()?.toPlainString() ?: "") else next
     }
+    fun changeItems(items: List<ReceiptLineForm>) = updatePricing(form.copy(items = items))
     fun changeLine(index: Int, value: ReceiptLineForm) {
         val prior = form.items[index]
         val changed =
@@ -159,8 +171,19 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
             }
             if (!manual) {
                 item {
-                    ReceiptReviewSummaryCard(review, form.currency, enabled) {
-                        review.itemsMinor?.let { form = form.copy(total = editableMoney(it)) }
+                    ReceiptReviewSummaryCard(
+                        review,
+                        form.currency,
+                        enabled,
+                        applyDiscount = {
+                            form =
+                                form.copy(
+                                    discountType = "amount",
+                                    discountValue = editableMoney(it),
+                                )
+                        },
+                    ) {
+                        review.payableMinor?.let { form = form.copy(total = editableMoney(it)) }
                     }
                 }
                 receipt?.warnings?.forEach { warning -> item { InfoCard(warning, Glyph.RECEIPT) } }
@@ -187,7 +210,7 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
                         trailingIcon = {
                             TextButton(
                                 {
-                                    form = form.copy(date = LocalDate.now().toString())
+                                    form = form.copy(date = accountingToday().toString())
                                     error = null
                                 },
                                 Modifier.padding(end = 4.dp),
@@ -236,6 +259,43 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
                             number = true,
                             enabled = enabled,
                         )
+                    val modes =
+                        listOf(
+                            null to tr(Message.NO_RECEIPT_DISCOUNT),
+                            "amount" to tr(Message.DISCOUNT_AMOUNT, form.currency),
+                            "percent" to tr(Message.DISCOUNT_PERCENT),
+                        )
+                    ChoiceField(
+                        tr(Message.RECEIPT_DISCOUNT),
+                        modes.firstOrNull { it.first == form.discountType }?.second
+                            ?: tr(Message.INVALID_RECEIPT_DISCOUNT),
+                        modes,
+                        enabled,
+                    ) { mode ->
+                        if (mode != form.discountType)
+                            updatePricing(form.copy(discountType = mode, discountValue = ""))
+                    }
+                    if (form.discountType != null) {
+                        EditField(
+                            tr(
+                                Message.DISCOUNT_VALUE,
+                                if (form.discountType == "percent") "%" else form.currency,
+                            ),
+                            form.discountValue,
+                            { updatePricing(form.copy(discountValue = it.take(16))) },
+                            number = true,
+                            enabled = enabled,
+                        )
+                        if (
+                            form.discountValue.isNotBlank() &&
+                                sum != null &&
+                                review.payableMinor == null
+                        )
+                            Text(
+                                tr(Message.INVALID_RECEIPT_DISCOUNT),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                    }
                     EditField(
                         tr(Message.RECEIPT_TOTAL_1_S, form.currency),
                         form.total,
@@ -336,9 +396,11 @@ fun ReceiptEditor(state: AppState, vm: FinoraViewModel) {
                 }
                 if (!manual)
                     TextButton(
-                        { sum?.let { form = form.copy(total = it.toPlainString()) } },
+                        {
+                            review.payableMinor?.let { form = form.copy(total = editableMoney(it)) }
+                        },
                         Modifier.fillMaxWidth(),
-                        enabled = enabled && sum != null,
+                        enabled = enabled && review.payableMinor != null,
                     ) {
                         Text(tr(Message.USE_ITEM_SUM_AS_TOTAL))
                     }

@@ -62,6 +62,37 @@ class ReceiptReviewSummaryAcceptanceTest {
     }
 
     @Test
+    fun acceptingSuggestedDiscountPreservesPrintedTotalAndGrossLines() {
+        val form = mutableStateOf(original.copy(total = "9.50"))
+        rule.setContent {
+            val summary = receiptReviewSummary(form.value, listOf(account))
+            FinoraTheme {
+                ReceiptReviewSummaryCard(
+                    summary,
+                    "EUR",
+                    true,
+                    applyDiscount = { amount ->
+                        form.value =
+                            form.value.copy(
+                                discountType = "amount",
+                                discountValue = editableMoney(amount),
+                            )
+                    },
+                ) {
+                    fail("Printed total changed")
+                }
+            }
+        }
+        rule.onNode(hasText("Установить скидку", substring = true)).performClick()
+        rule.onNode(hasText("Разница со строками:", substring = true)).assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals("9.50", form.value.total)
+            assertEquals("2.00", form.value.discountValue)
+            assertEquals(original.items, form.value.items)
+        }
+    }
+
+    @Test
     fun incompleteReceiptShowsMissingFieldsAndBusyStateBlocksCorrection() {
         val incomplete =
             receiptReviewSummary(

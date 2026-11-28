@@ -2,6 +2,25 @@ package work.gadmin.finora.localization
 
 /** App-owned copy only; user names, receipt content and chat history are never translated. */
 enum class Message(val english: String, val russian: String) {
+    RECEIPT_DISCOUNT("Receipt discount", "Скидка на чек"),
+    NO_RECEIPT_DISCOUNT("No discount", "Без скидки"),
+    DISCOUNT_AMOUNT("Amount (%1\$s)", "Сумма (%1\$s)"),
+    DISCOUNT_PERCENT("Percent (%)", "Проценты (%)"),
+    DISCOUNT_VALUE("Discount (%1\$s)", "Скидка (%1\$s)"),
+    INVALID_RECEIPT_DISCOUNT(
+        "Check the discount. The discount and the amount due must each be at least 0.01.",
+        "Проверьте скидку. Скидка и сумма к оплате должны быть не меньше 0,01.",
+    ),
+    APPLY_DIFFERENCE_DISCOUNT("Set receipt discount to %1\$s", "Установить скидку %1\$s"),
+    DISCOUNT_APPLIED("Discount %1\$s", "Скидка %1\$s"),
+    DISCOUNTED_LINE_SUM("Items after discount: %1\$s", "Позиции со скидкой: %1\$s"),
+    DELETE_PENDING_RECEIPT("Delete unconfirmed receipt", "Удалить неподтверждённый чек"),
+    DELETE_RECEIPT_PROMPT(
+        "Delete “%1\$s” from the receipt list?",
+        "Удалить «%1\$s» из списка чеков?",
+    ),
+    PENDING_RECEIPT_DELETED("Receipt deleted", "Чек удалён"),
+    RECEIPT_FILTER_HINT("Try changing your search or filters.", "Измените поиск или фильтры."),
     OVERVIEW_ACTUAL_EXPENSE(
         "Actual spending for selected month",
         "Фактические расходы за выбранный месяц",
@@ -113,8 +132,8 @@ enum class Message(val english: String, val russian: String) {
     AI_NAV_ORGANIZATIONS("organizations", "организации"),
     AI_NAV_SETTINGS("profile and settings", "профиль и настройки"),
     MANUAL_RECEIPT_HELP(
-        "Enter the store and items. No photo, QR code or bank transaction is required. Saving records the expense on the selected account. The total is calculated from the items; adjust line totals for discounts.",
-        "Введите магазин и товары. Фото, QR и банковская операция не нужны. При сохранении расход спишется с выбранного счёта. Итог считается по товарам; скидки учитывайте в суммах строк.",
+        "Enter the store and items. No photo, QR code or bank transaction is required. Saving records the expense on the selected account. Enter a discount that applies to the whole receipt once in the receipt discount field.",
+        "Введите магазин и товары. Фото, QR и банковская операция не нужны. При сохранении расход спишется с выбранного счёта. Общую скидку укажите один раз в поле «Скидка на чек».",
     ),
     SAVE_MANUAL_RECEIPT("Save this receipt and expense?", "Сохранить чек и расход?"),
     DISCARD_MANUAL_RECEIPT(
@@ -1136,8 +1155,8 @@ enum class Message(val english: String, val russian: String) {
     ),
     CONFIRM_AND_SAVE("Confirm and save", "Подтвердить и сохранить"),
     CHECK_THE_DETAILS_AGAINST_YOUR_RECEIPT_INCLUDE_DISCOUNTS_I(
-        "Check the details against your receipt. Include discounts in line totals. An expense is added only after confirmation.",
-        "Исправьте данные по чеку. Скидки учитывайте в суммах строк. Расход появится после подтверждения.",
+        "Check the details against your receipt. Enter any additional receipt-wide discount separately. An expense is added only after confirmation.",
+        "Исправьте данные по чеку. Общую скидку укажите отдельно, если её ещё нет в суммах строк. Расход появится после подтверждения.",
     ),
     STORE("Store", "Магазин"),
     STORE_ADDRESS("Store address", "Адрес магазина"),

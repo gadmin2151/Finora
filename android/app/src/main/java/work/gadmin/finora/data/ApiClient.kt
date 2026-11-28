@@ -491,6 +491,7 @@ class ApiClient(val server: String, savedCookie: String? = null) {
         search: String,
         offset: Int,
         createdBy: String? = null,
+        categoryId: String? = null,
     ): ReceiptPage {
         val url =
             origin
@@ -498,9 +499,22 @@ class ApiClient(val server: String, savedCookie: String? = null) {
                 .encodedPath("/api/receipts")
                 .addQueryParameter("search", search.take(100))
                 .addQueryParameter("offset", offset.toString())
-                .apply { createdBy?.let { addQueryParameter("created_by", it) } }
+                .apply {
+                    createdBy?.let { addQueryParameter("created_by", it) }
+                    categoryId?.let { addQueryParameter("category_id", it) }
+                }
                 .build()
         return get(url.encodedPath + "?" + url.encodedQuery, org)
+    }
+
+    suspend fun deleteReceiptDraft(org: String, id: String, version: Int) {
+        execute(
+            request(
+                "/api/receipts/${java.util.UUID.fromString(id)}/draft?version=$version",
+                org,
+                "DELETE",
+            )
+        )
     }
 
     suspend fun receipt(org: String, id: String): Receipt = get("/api/receipts/$id", org)

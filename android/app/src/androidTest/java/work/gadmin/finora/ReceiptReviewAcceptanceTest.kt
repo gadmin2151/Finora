@@ -13,7 +13,6 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.time.LocalDate
 import java.util.UUID
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -58,19 +57,26 @@ class ReceiptReviewAcceptanceTest {
                 rule.waitForIdle()
             }
             input("Магазин", "TEST MARKET")
-            rule.onNodeWithText("Дата · ГГГГ-ММ-ДД").assertTextContains(LocalDate.now().toString())
+            rule
+                .onNodeWithText("Дата · ГГГГ-ММ-ДД")
+                .assertTextContains(accountingToday().toString())
             input("Название товара", "TEST ORANGES")
             input("Количество", "1.312")
             input("Цена", "33.99")
             rule.onNodeWithText("Сумма строки").assertTextContains("44.59")
             input("Сумма строки", "40.00")
             rule.onNodeWithText("1 позиций · сумма строк: 40.00 MDL").assertExists()
+            val discount = hasText("Скидка на чек: Без скидки")
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(discount)
+            rule.onNode(discount).performClick()
+            rule.onNodeWithText("Проценты (%)").performClick()
+            input("Скидка (%)", "10")
             rule.onNodeWithText("Подтвердить и сохранить").performClick()
             rule.onNodeWithText("Сохранить чек и расход?").assertExists()
             rule
                 .onNode(hasText("TEST MARKET", substring = true) and !hasSetTextAction())
                 .assertIsDisplayed()
-                .assertTextContains("40.00 MDL", substring = true)
+                .assertTextContains("36.00 MDL", substring = true)
             InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()?.let { image
                 ->
                 File(context.filesDir, "receipt-manual.png").outputStream().use {
@@ -78,6 +84,44 @@ class ReceiptReviewAcceptanceTest {
                 }
                 image.recycle()
             }
+        } finally {
+            rule.runOnIdle { store.clear() }
+        }
+    }
+
+    @Test
+    fun authorCanOpenAndCancelDeletionOnlyForAnUnconfirmedReceipt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = ViewModelStore()
+        val vm = FinoraViewModel(context.applicationContext as Application)
+        store.put("receipt-delete-test", vm)
+        val draft =
+            Receipt(
+                id = UUID.randomUUID().toString(),
+                source = "photo",
+                created_by = "author",
+                merchant = "Test Store",
+                status = "processing",
+                version = 1,
+                created_at = "2026-10-01",
+            )
+        var state by
+            mutableStateOf(
+                AppState(
+                    starting = false,
+                    detailId = draft.id,
+                    detail = draft,
+                    user = User("author", "qa", "Tester", ""),
+                    organization = Organization("org", "QA", "member"),
+                )
+            )
+        try {
+            rule.setContent { FinoraTheme { ReceiptDetailScreen(state, vm) } }
+            rule.onNodeWithText("Удалить неподтверждённый чек").performClick()
+            rule.onNodeWithText("Удалить «Test Store» из списка чеков?").assertIsDisplayed()
+            rule.onNodeWithText("Отмена").performClick()
+            rule.runOnIdle { state = state.copy(detail = draft.copy(status = "posted")) }
+            rule.onNodeWithText("Удалить неподтверждённый чек").assertDoesNotExist()
         } finally {
             rule.runOnIdle { store.clear() }
         }
@@ -126,14 +170,14 @@ class ReceiptReviewAcceptanceTest {
                 SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
             )
             rule.onNodeWithText("Сегодня").performScrollTo().performClick()
-            date.assertTextContains(LocalDate.now().toString())
+            date.assertTextContains(accountingToday().toString())
             date.performTextReplacement("2025-09-25")
             rule.runOnIdle { busy = true }
             rule.onNodeWithText("Сегодня").assertIsNotEnabled()
             date.assertTextContains("2025-09-25")
             rule.runOnIdle { busy = false }
             rule.onNodeWithText("Сегодня").performClick()
-            date.assertTextContains(LocalDate.now().toString())
+            date.assertTextContains(accountingToday().toString())
             rule
                 .onNode(hasSetTextAction() and hasText("Итог чека · MDL"))
                 .performScrollTo()

@@ -44,6 +44,24 @@ class ReceiptReviewSummaryTest {
     }
 
     @Test
+    fun discountSuggestionUsesThePrintedTotalAndNeverSuggestsASurcharge() {
+        val accountList = listOf(account)
+        val recognized = form.copy(total = "10.50")
+        val mismatch = receiptReviewSummary(recognized, accountList)
+        assertEquals(-100L, mismatch.differenceMinor)
+        assertEquals(100L, mismatch.suggestedDiscountMinor)
+        val adjusted = recognized.copy(discountType = "amount", discountValue = "1.00")
+        val matched = receiptReviewSummary(adjusted, accountList)
+        assertEquals(1050L, matched.payableMinor)
+        assertEquals(0L, matched.differenceMinor)
+        assertNull(matched.suggestedDiscountMinor)
+        assertEquals("10.50", adjusted.total)
+        assertNull(
+            receiptReviewSummary(form.copy(total = "12.50"), accountList).suggestedDiscountMinor
+        )
+    }
+
+    @Test
     fun missingFieldsAndTotalsNeverLookLikeAValidMatch() {
         val check =
             receiptReviewSummary(

@@ -71,7 +71,28 @@ data class ReceiptForm(
     val version: Int,
     val items: List<ReceiptLineForm>,
     val merchantAddress: String = "",
+    val discountType: String? = null,
+    val discountValue: String = "",
+    val originallyDiscounted: Boolean = false,
 ) {
+    fun discountedTotal(subtotal: BigDecimal): BigDecimal {
+        if (discountType == null) return subtotal
+        val value = receiptNumber(discountValue, true)
+        val reduction =
+            when (discountType) {
+                "percent" -> (subtotal * value).movePointLeft(2).setScale(2, RoundingMode.HALF_UP)
+                "amount" -> value
+                else -> throw IllegalArgumentException(tr(Message.INVALID_RECEIPT_DISCOUNT))
+            }
+        require(reduction.signum() > 0 && reduction < subtotal) {
+            tr(Message.INVALID_RECEIPT_DISCOUNT)
+        }
+        return subtotal - reduction
+    }
+
+    fun computedTotal(): BigDecimal? =
+        lineSum()?.let { runCatching { discountedTotal(it) }.getOrNull() }
+
     fun lineSum(): BigDecimal? = runCatching {
         items.fold(BigDecimal.ZERO) { sum, item -> sum + receiptNumber(item.total, true) }
     }
@@ -89,7 +110,7 @@ data class ReceiptForm(
         require(items.size in 1..200) { tr(Message.A_RECEIPT_MUST_HAVE_1_200_ITEMS) }
         val amount = receiptNumber(total, true)
         require(amount > BigDecimal.ZERO) { tr(Message.THE_TOTAL_MUST_BE_GREATER_THAN_ZERO) }
-        require(lineSum()?.compareTo(amount) == 0) {
+        require(lineSum()?.let { discountedTotal(it).compareTo(amount) } == 0) {
             tr(Message.THE_ITEM_SUM_DOES_NOT_MATCH_THE_TOTAL_CHECK_THE_ITEMS_AND)
         }
         val rate = if (currency == "MDL") BigDecimal.ONE else receiptNumber(fxRate)
@@ -102,6 +123,14 @@ data class ReceiptForm(
             put("purchased_on", purchased.toString())
             put("currency", currency)
             put("total", amount.toPlainString())
+            if (discountType != null || originallyDiscounted) {
+                put("discount_type", discountType?.let(::JsonPrimitive) ?: JsonNull)
+                put(
+                    "discount_value",
+                    if (discountType == null) "0"
+                    else receiptNumber(discountValue, true).toPlainString(),
+                )
+            }
             put("account_id", accountId)
             put("fx_rate", rate.toPlainString())
             put("version", version)
@@ -158,6 +187,9 @@ data class ReceiptForm(
             ReceiptForm(
                 merchant = receipt.merchant,
                 merchantAddress = receipt.merchant_address,
+                discountType = receipt.discount_type,
+                originallyDiscounted = receipt.discount_type != null,
+                discountValue = if (receipt.discount_type == null) "" else receipt.discount_value,
                 date = receipt.purchased_on ?: "",
                 currency = receipt.currency,
                 total = receipt.total_minor?.let(::editableMoney) ?: "",
@@ -180,7 +212,7 @@ data class ReceiptForm(
                             it.quantity,
                             it.unit,
                             editableMoney(it.unit_price_minor),
-                            editableMoney(it.total_minor),
+                            editableMoney(it.gross_total_minor ?: it.total_minor),
                             it.category_id,
                         )
                     },

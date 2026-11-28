@@ -1,5 +1,6 @@
 package work.gadmin.finora.data
 
+import java.math.BigDecimal
 import java.time.LocalDate
 
 enum class ReceiptReviewProblem {
@@ -9,6 +10,7 @@ enum class ReceiptReviewProblem {
     TOTAL,
     ITEMS,
     ITEM_DETAILS,
+    DISCOUNT,
 }
 
 data class ReceiptReviewSummary(
@@ -17,6 +19,8 @@ data class ReceiptReviewSummary(
     val differenceMinor: Long?,
     val problems: List<ReceiptReviewProblem>,
     val invalidLineNumbers: List<Int>,
+    val payableMinor: Long? = itemsMinor,
+    val suggestedDiscountMinor: Long? = null,
 )
 
 /** Compare explicit discounted line totals; never add taxes or recalculate a recognized receipt. */
@@ -35,6 +39,12 @@ fun receiptReviewSummary(
         if (values.isNotEmpty() && values.all { it != null })
             values.fold(0L) { sum, value -> Math.addExact(sum, requireNotNull(value)) }
         else null
+    val payable = sum?.let {
+        runCatching {
+            form.discountedTotal(BigDecimal.valueOf(it, 2)).movePointRight(2).longValueExact()
+        }
+            .getOrNull()
+    }
     val invalid =
         form.items.mapIndexedNotNull { index, item ->
             val quantity = runCatching { receiptNumber(item.quantity) }.getOrNull()
@@ -61,14 +71,20 @@ fun receiptReviewSummary(
         )
             add(ReceiptReviewProblem.ACCOUNT)
         if (total == null || total <= 0) add(ReceiptReviewProblem.TOTAL)
+        if (form.discountType != null && sum != null && payable == null)
+            add(ReceiptReviewProblem.DISCOUNT)
         if (form.items.isEmpty()) add(ReceiptReviewProblem.ITEMS)
         if (invalid.isNotEmpty()) add(ReceiptReviewProblem.ITEM_DETAILS)
     }
     return ReceiptReviewSummary(
         total,
         sum,
-        if (total != null && total > 0 && sum != null) total - sum else null,
+        if (total != null && total > 0 && payable != null) total - payable else null,
         problems,
         invalid,
+        payable,
+        if (total != null && total > 0 && sum != null && sum > total && payable != total)
+            sum - total
+        else null,
     )
 }

@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 PACKAGE = "work.gadmin.finora"
-CERTIFICATE = "3a3c14d603cc9cfeff5092ece5101acc60512787e90f1330292d98e4f45ee6c0"
+CERTIFICATE = "f8eff0459a92ae968266fafd9cb3086da8fccb6fa35806c5eab87cdc39abf82d"
 
 
 def main():

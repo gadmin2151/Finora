@@ -14,6 +14,10 @@ data class ManualReceiptDraft(val requestKey: String, val form: ReceiptForm) {
         require((form.accountId?.length ?: 0) <= 100 && form.fxRate.length <= 100)
         require(form.total.length <= 100 && form.items.size in 1..200)
         require(
+            form.discountType in setOf(null, "amount", "percent") &&
+                form.discountValue.length <= 100
+        )
+        require(
             form.items.all {
                 it.key.length <= 100 &&
                     it.name.length <= 300 &&
