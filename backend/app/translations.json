@@ -97,6 +97,7 @@
   "Не удалось найти сайт чека": "Could not find the receipt website",
   "Сайт не загрузился. Попробуйте фото чека.": "The website did not load. Try a receipt photo.",
   "Страница чека слишком большая": "The receipt page is too large",
+  "Перенаправление за пределы сайта чека": "The redirect leads outside the receipt website",
   "Слишком много подключений": "Too many connections",
   "Разрешены только HTTPS-подключения": "Only HTTPS connections are allowed",
   "Сайт не отдал чек. Попробуйте фотографию.": "The website did not return the receipt. Try a photo.",
