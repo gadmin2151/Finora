@@ -25,7 +25,7 @@
 
 ## Account security in 1.24 · 15 December 2026
 
-Open **Profile → Active sessions** on the website or Android to check where you are signed in. End one other session or all others with confirmation. Web tabs clear private cached data when the session changes. Android 13 and newer hide the app preview in Recents.
+Open **Profile → Active sessions** on the website or Android to check where you are signed in. End one other session or all others with confirmation. Web tabs clear private cached data when the session changes. On Android 13 and newer Finora disables saved Recents screenshots. The launcher can still show the live window during app switching.
 
 [Android 1.24.0 APK (code 38)](https://finora.gadmin.work/assets/mobile/finora-1.24.0.apk) · [Update instructions for older versions](docs/ANDROID-UPDATES.md) · [Security review and API changes](docs/AUDIT-2026-12.md)
 
