@@ -15,11 +15,11 @@ Include the affected commit/version, prerequisites, impact, and a minimal reprod
 - Login admission serialized across PostgreSQL workers; password changes and account deactivation invalidate sessions and reject stale in-flight password verification.
 - Actual request-byte limits enforced before parsing, plus upload/image bounds and safe image decoding. Request bodies and credentials are not logged.
 - Server receipt fetching accepts validated public HTTPS destinations and uses bounded, DNS-pinned network access. The Android receipt browser and application APIs have separate credentials and trust boundaries.
-- No AI-generated SQL or financial write tools. Treat provider output and receipt contents as untrusted; validate results and require mobile review before posting.
+- Assistant actions use a constrained set of application operations. The server verifies the actor, organization and confirmation before applying reviewed changes. Treat provider output and receipt contents as untrusted.
 - AI keys encrypted with `SECRET_KEY`; API/worker containers run without root. Backups are encrypted with age. This is not end-to-end encryption of the database.
 - Dependency audits in CI for the Python requirement set and JavaScript lockfile; multi-platform images must pass startup and authenticated API checks before publication.
 
-The current [manual audit record](docs/AUDIT-2026-09.md) describes coverage and limitations. Passing tests or a dependency scanner is not proof that a system has no vulnerabilities.
+The [December review](docs/AUDIT-2026-12.md) and [September review](docs/AUDIT-2026-09.md) describe coverage and limitations. Passing tests or a dependency scanner is not proof that a system has no vulnerabilities.
 
 ## Operating the service
 
@@ -29,4 +29,6 @@ Protect `.env`, `.secrets`, receipt files and backups. Losing or replacing `SECR
 
 Use immutable image digests for controlled updates. Apply host, container-runtime and dependency security updates. Re-run the audit on material changes to authentication, organization access, receipt fetching, AI tool capabilities, file handling or deployment scripts.
 
-No native MFA or passkey flow is implemented in 1.5. Server compromise, a stolen unlocked device, stolen active sessions and provider-side data handling remain relevant trust boundaries. Security controls should be chosen for the actual deployment rather than interpreted as a guarantee of complete protection.
+Use **Profile → Active sessions** to revoke access on a missing device. Change the account password if it may also have been exposed. Revocation cannot erase offline files or recall notifications already sent. Finora has no native MFA or passkey flow.
+
+Restrict access to log archives, database dumps and administrator exports. An organization JSON export can include original receipt text and URLs, file references, chat details and historical entries. Review retention and access for old logs as well as proxy and external logging services. Updating Finora cannot remove earlier records from those systems.

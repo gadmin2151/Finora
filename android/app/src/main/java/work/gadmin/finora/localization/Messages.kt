@@ -2,6 +2,27 @@ package work.gadmin.finora.localization
 
 /** App-owned copy only; user names, receipt content and chat history are never translated. */
 enum class Message(val english: String, val russian: String) {
+    ACTIVE_SESSIONS("Active sessions", "Активные сеансы"),
+    THIS_SESSION("Current session", "Текущий сеанс"),
+    OTHER_DEVICE("Other device", "Другое устройство"),
+    SESSION_CREATED("Signed in %1\$s", "Вход %1\$s"),
+    SESSION_EXPIRES("Expires %1\$s", "Действует до %1\$s"),
+    END_SESSION("End session", "Завершить сеанс"),
+    END_OTHER_SESSIONS("End all other sessions", "Завершить все другие сеансы"),
+    END_SESSION_CONFIRM(
+        "Sign out %1\$s? The next sign-in will require a password.",
+        "Завершить сеанс на %1\$s? Для следующего входа потребуется пароль.",
+    ),
+    END_OTHERS_CONFIRM(
+        "Sign out all other devices for this account?",
+        "Завершить все другие сеансы этой учётной записи?",
+    ),
+    SESSIONS_ENDED("Sessions ended: %1\$s", "Завершено сеансов: %1\$s"),
+    SESSION_REQUEST_FAILED(
+        "Could not verify the session list. Refresh to try again.",
+        "Не удалось проверить список сеансов. Нажмите «Обновить».",
+    ),
+    NO_SESSIONS("No active sessions", "Нет активных сеансов"),
     RECEIPT_DISCOUNT("Receipt discount", "Скидка на чек"),
     NO_RECEIPT_DISCOUNT("No discount", "Без скидки"),
     DISCOUNT_AMOUNT("Amount (%1\$s)", "Сумма (%1\$s)"),

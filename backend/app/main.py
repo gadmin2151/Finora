@@ -14,13 +14,14 @@ from .api import router
 from .config import settings
 from .feature_api import router as feature_router
 from .i18n import LocaleMiddleware, t
+from .logging_config import configure_logging
 from .organizations import router as organization_router
 from .push_api import router as push_router
 from .request_limits import RequestBodyLimit
 from .system_settings_api import router as system_settings_router
 from .users import router as user_router
 
-logging.basicConfig(level=logging.INFO)
+configure_logging()
 logger = logging.getLogger("finora")
 app = FastAPI(title="Finora", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(router)
@@ -58,18 +59,22 @@ async def integrity_error(request, exc):
 @app.middleware("http")
 async def guard(request: Request, call_next):
     request.state.request_id = str(uuid.uuid4())
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        origin = request.headers.get("origin")
-        if origin and origin.rstrip("/") != settings().app_url.rstrip("/"):
-            return JSONResponse({"detail": t("Недопустимый адрес приложения")}, status_code=403)
     started = time.monotonic()
+    origin = request.headers.get("origin")
     try:
-        response = await call_next(request)
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and origin
+            and origin.rstrip("/") != settings().app_url.rstrip("/")
+        ):
+            response = JSONResponse({"detail": t("Недопустимый адрес приложения")}, status_code=403)
+        else:
+            response = await call_next(request)
     except Exception as exc:
         logger.error(
             "request_failed id=%s error_type=%s", request.state.request_id, type(exc).__name__
         )
-        return JSONResponse(
+        response = JSONResponse(
             {
                 "detail": t("Ошибка сервера. Повторите действие"),
                 "request_id": request.state.request_id,
@@ -81,9 +86,9 @@ async def guard(request: Request, call_next):
             "X-Request-ID": request.state.request_id,
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
-            "Referrer-Policy": "same-origin",
+            "Referrer-Policy": "no-referrer",
             "Permissions-Policy": "camera=(self), microphone=(), geolocation=()",
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
         }
     )
     if request.url.path.startswith("/api/"):

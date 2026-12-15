@@ -18,13 +18,12 @@ import {
 } from "lucide-react";
 import {
   api,
-  clearSession,
+  readSession,
   errorText,
   queryClient,
   send,
-  setCsrf,
+  sessionChanged,
   setOrganization,
-  useAction,
 } from "./api";
 import { AppContext, type ModalState } from "./context";
 import type {
@@ -109,21 +108,12 @@ export default function App() {
   useLanguage();
   const auth = useQuery({
     queryKey: ["me"],
-    queryFn: () => api<User | null>("/auth/me"),
+    queryFn: ({ signal }) => readSession(signal),
     retry: false,
     staleTime: 300_000,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
   });
-  useEffect(() => {
-    const unauthorized = () => {
-      void clearSession();
-    };
-    window.addEventListener("finora:unauthorized", unauthorized);
-    return () =>
-      window.removeEventListener("finora:unauthorized", unauthorized);
-  }, []);
-  useEffect(() => {
-    if (auth.data) setCsrf(auth.data.csrf);
-  }, [auth.data]);
   if (auth.isPending)
     return (
       <div className="boot">
@@ -132,16 +122,15 @@ export default function App() {
       </div>
     );
   if (!auth.data) return <Login />;
-  return <OrganizationGate user={auth.data} />;
+  return <OrganizationGate key={auth.data.csrf} user={auth.data} />;
 }
 
 function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const action = useAction(async () => {
-    const user = await send<User>("/auth/login", { username, password });
-    setCsrf(user.csrf);
-    queryClient.setQueryData(["me"], user);
+  const action = useMutation({
+    mutationFn: () => send("/auth/login", { username, password }),
+    onSuccess: sessionChanged,
   });
   return (
     <div className="login-page">
@@ -252,7 +241,7 @@ function OrganizationGate({ user }: { user: User }) {
   const organization = user.organizations.find((org) => org.id === selected);
   const logout = useMutation({
     mutationFn: () => send("/auth/logout"),
-    onSuccess: clearSession,
+    onSuccess: sessionChanged,
   });
   async function switchOrganization(id: string) {
     if (id === selected && organization && !managing) return;
@@ -467,7 +456,7 @@ function Workspace({
   });
   const logout = useMutation({
     mutationFn: () => send("/auth/logout"),
-    onSuccess: clearSession,
+    onSuccess: sessionChanged,
   });
   useEffect(() => {
     const change = () => {

@@ -25,6 +25,13 @@ fun ProfileScreen(state: AppState, vm: FinoraViewModel) {
         rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) vm.updateAvatar(uri)
         }
+    val userId = state.user?.id
+    var manage by remember(userId, state.server, state.organization?.id) { mutableStateOf(false) }
+    if (manage && userId != null) {
+        val access = remember(userId, state.server) { vm.activeSessions(userId, state.server) }
+        if (access != null) ActiveSessionsDialog(access) { manage = false }
+        else LaunchedEffect(Unit) { manage = false }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp),
@@ -126,6 +133,13 @@ fun ProfileScreen(state: AppState, vm: FinoraViewModel) {
                         color = Muted,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    OutlinedButton(
+                        { manage = true },
+                        Modifier.fillMaxWidth(),
+                        enabled = !state.busy && userId != null,
+                    ) {
+                        Text(tr(Message.ACTIVE_SESSIONS))
+                    }
                     OutlinedButton(
                         { vm.openWebsite() },
                         Modifier.fillMaxWidth(),

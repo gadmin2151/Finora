@@ -7,7 +7,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from cryptography.fernet import Fernet
 from fastapi import Depends, HTTPException, Request, Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import models as m
@@ -56,6 +56,37 @@ def lock_user_credentials(db: Session, user_id: str) -> m.User | None:
     )
 
 
+def lock_session_owner(db: Session, session: m.Session) -> m.User:
+    """Recheck the caller after serializing with login, logout and credential changes."""
+    user = lock_user_credentials(db, session.user_id)
+    if (
+        not user
+        or not user.is_active
+        or user.deleted_at
+        or not db.scalar(
+            select(m.Session.id).where(
+                m.Session.id == session.id,
+                m.Session.user_id == user.id,
+                m.Session.expires_at > m.now(),
+            )
+        )
+    ):
+        raise HTTPException(401, "Войдите в свой аккаунт")
+    return user
+
+
+def end_other_sessions(db: Session, session: m.Session) -> int:
+    """Caller holds the owner lock. PostgreSQL cascades to push devices and deliveries."""
+    result = db.execute(
+        delete(m.Session).where(
+            m.Session.user_id == session.user_id,
+            m.Session.id != session.id,
+            m.Session.expires_at > m.now(),
+        )
+    )
+    return result.rowcount
+
+
 def issue_session(db: Session, user: m.User, request: Request, response: Response):
     token = secrets.token_urlsafe(48)
     session = m.Session(
@@ -93,7 +124,8 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> m.User:
     if session is None:
         raise HTTPException(401, "Войдите в свой аккаунт")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf):
+        csrf = request.headers.get("x-csrf-token", "")
+        if not csrf.isascii() or not secrets.compare_digest(csrf, session.csrf):
             raise HTTPException(403, "Обновите страницу и повторите действие")
     request.state.session = session
     user = db.get(m.User, session.user_id)

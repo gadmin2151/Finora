@@ -2,6 +2,7 @@ package work.gadmin.finora.data
 
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -15,11 +16,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
+import work.gadmin.finora.BuildConfig
 import work.gadmin.finora.localization.LanguageRuntime
 import work.gadmin.finora.localization.Message
 import work.gadmin.finora.localization.tr
 
-class ApiClient(val server: String, savedCookie: String? = null) {
+class ApiClient(val server: String, savedCookie: String? = null) : ActiveSessionsApi {
     private val origin = serverOrigin(server).toHttpUrl()
     @Volatile private var cookie: Cookie? = savedCookie?.let { Cookie.parse(origin, it) }
     @Volatile var csrf: String = ""
@@ -87,7 +89,7 @@ class ApiClient(val server: String, savedCookie: String? = null) {
             .header("Accept-Language", LanguageRuntime.language.tag)
             // Existing server protocol uses this CSRF guard for all first-party clients.
             .header("X-Finora-Client", "web")
-            .header("User-Agent", "Finora-Android/1.0")
+            .header("User-Agent", "Finora-Android/${BuildConfig.VERSION_NAME}")
             .header("Origin", origin.toString().removeSuffix("/"))
             .apply {
                 if (csrf.isNotEmpty()) header("X-CSRF-Token", csrf)
@@ -214,6 +216,29 @@ class ApiClient(val server: String, savedCookie: String? = null) {
             }
 
     suspend fun me(): User = get<User>("/api/auth/me").also { csrf = it.csrf }
+
+    override suspend fun listSessions(): List<ActiveSession> = get("/api/auth/sessions")
+
+    override suspend fun revokeSession(id: String) {
+        val key = UUID.fromString(id).toString()
+        val response = execute(request("/api/auth/sessions/$key", null, "DELETE"))
+        check(json.decodeFromString<SessionRevocation>(response).ok)
+    }
+
+    override suspend fun revokeOtherSessions(): Int {
+        val response =
+            execute(
+                request(
+                    "/api/auth/sessions/revoke-others",
+                    null,
+                    "POST",
+                    ByteArray(0).toRequestBody(),
+                )
+            )
+        val result = json.decodeFromString<SessionRevocation>(response)
+        check(result.ok && result.revoked != null && result.revoked >= 0)
+        return result.revoked
+    }
 
     suspend fun avatar(userId: String): ByteArray =
         fetch(request("/api/users/$userId/avatar", null), 1024L * 1024)

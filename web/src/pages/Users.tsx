@@ -74,6 +74,9 @@ const auditLabels: Record<string, string> = {
   get "profile.updated"() {
     return t("Имя обновлено");
   },
+  get "profile.sessions_revoked"() {
+    return t("Пользователь завершил другие сеансы");
+  },
   get "profile.photo_updated"() {
     return t("Фото обновлено");
   },

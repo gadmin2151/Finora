@@ -1,12 +1,17 @@
 import asyncio
 import ipaddress
+from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from sqlalchemy import select
 
 from app import models as m
+from app import receipts
 from app.db import SessionLocal
 from app.receipts import process_receipt
 from app.web_receipts import (
@@ -17,6 +22,130 @@ from app.web_receipts import (
     public_ip,
     receipt_link,
 )
+
+MEV_FIXTURE_URL = "https://mev.sfs.md/receipt-verifier/abcdefghijklmnop"
+
+
+class ReceiptStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.reads = 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.reads += 1
+            yield chunk
+
+
+@pytest.fixture
+def mev_server(monkeypatch):
+    @asynccontextmanager
+    async def fake_proxy(*, allowed_host):
+        assert allowed_host == "mev.sfs.md"
+        yield SimpleNamespace(port=8001)
+
+    monkeypatch.setattr(receipts, "PublicHttpsProxy", fake_proxy)
+    original_client = httpx.AsyncClient
+
+    def install(handler):
+        def mock_client(*, proxy, trust_env, **kwargs):
+            assert proxy == "http://127.0.0.1:8001" and trust_env is False
+            return original_client(transport=httpx.MockTransport(handler), **kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+
+    return install
+
+
+def test_mev_official_localized_redirect_and_html_encoding(mev_server):
+    text = "Пример\nTOTAL 120"
+    html = '<div id="newFormTest"><b>Пример</b><span>TOTAL 120</span></div>'
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        assert request.url.host == "mev.sfs.md"
+        assert request.headers["accept-encoding"] == "identity"
+        if len(paths) == 1:
+            return httpx.Response(302, headers={"location": "/ro" + request.url.path})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=windows-1251"},
+            stream=ReceiptStream([html.encode("cp1251")]),
+        )
+
+    mev_server(handler)
+    assert asyncio.run(receipts.fetch_mev(MEV_FIXTURE_URL)) == text
+    assert paths == ["/receipt-verifier/abcdefghijklmnop", "/ro/receipt-verifier/abcdefghijklmnop"]
+
+
+def test_mev_stops_reading_at_stream_limit(monkeypatch, mev_server):
+    monkeypatch.setattr(receipts, "MEV_HTML_LIMIT", 16)
+    stream = ReceiptStream([b"a" * 16, b"b", b"unread"])
+    mev_server(lambda _: httpx.Response(200, stream=stream))
+    with pytest.raises(receipts.ReceiptError, match="слишком большая"):
+        asyncio.run(receipts.fetch_mev(MEV_FIXTURE_URL))
+    assert stream.reads == 2
+
+
+def test_mev_declared_size_is_checked_before_read(monkeypatch, mev_server):
+    monkeypatch.setattr(receipts, "MEV_HTML_LIMIT", 16)
+    stream = ReceiptStream([b"unused"])
+    mev_server(lambda _: httpx.Response(200, headers={"content-length": "17"}, stream=stream))
+    with pytest.raises(receipts.ReceiptError, match="слишком большая"):
+        asyncio.run(receipts.fetch_mev(MEV_FIXTURE_URL))
+    assert stream.reads == 0
+
+
+def test_mev_stops_at_foreign_redirect_and_hides_receipt_url(mev_server):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.host)
+        return httpx.Response(302, headers={"location": "https://other.example/receipt/example"})
+
+    mev_server(handler)
+    with pytest.raises(receipts.ReceiptError) as err:
+        asyncio.run(receipts.fetch_mev(MEV_FIXTURE_URL))
+    assert requests == ["mev.sfs.md"] and "https://" not in str(err.value)
+
+
+def test_origin_restricted_proxy_rejects_other_hosts_before_resolution(monkeypatch):
+    resolve = AsyncMock()
+    monkeypatch.setattr("app.web_receipts.public_ip", resolve)
+
+    async def run():
+        proxy = PublicHttpsProxy(allowed_host="mev.sfs.md")
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"CONNECT other.example:443 HTTP/1.1\r\n\r\n")
+        writer = Mock(wait_closed=AsyncMock())
+        await proxy.handle(reader, writer)
+        writer.close.assert_called_once()
+        writer.write.assert_not_called()
+
+    asyncio.run(run())
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("encoding", "expected_reads"), [("gzip", 0), ("identity", 1)])
+def test_mev_dynamic_form_uses_restricted_browser(
+    monkeypatch, mev_server, encoding, expected_reads
+):
+    stream = ReceiptStream([b'<script>const formId = "newFormTest"</script>'])
+    mev_server(lambda _: httpx.Response(200, headers={"content-encoding": encoding}, stream=stream))
+    monkeypatch.setattr(receipts, "runtime_value", lambda field, **_: field == "mev_browser")
+    form = SimpleNamespace(evaluate=AsyncMock(return_value='<div id="newFormTest">TOTAL 9</div>'))
+    page = SimpleNamespace(goto=AsyncMock(), locator=Mock(return_value=form))
+
+    @asynccontextmanager
+    async def fake_page(url, *, same_origin_only):
+        assert url == MEV_FIXTURE_URL and same_origin_only
+        yield page, None
+
+    monkeypatch.setattr(receipts, "receipt_browser_page", fake_page)
+    assert asyncio.run(receipts.fetch_mev(MEV_FIXTURE_URL)) == "TOTAL 9"
+    page.locator.assert_called_once_with("#newFormTest")
+    assert stream.reads == expected_reads
 
 
 @pytest.mark.parametrize(
@@ -139,7 +268,8 @@ def test_web_capture_requires_review_before_any_expense(client, accounts, owner,
     assert response.status_code == 200, response.text
     rid = response.json()["receipt"]["id"]
 
-    async def capture(url):
+    async def capture(url, *, same_origin_only):
+        assert not same_origin_only
         return PageCapture(b"test-jpeg", "visible receipt", url)
 
     monkeypatch.setattr(receipts, "capture_receipt_page", capture)

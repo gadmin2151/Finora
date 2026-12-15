@@ -952,14 +952,8 @@
     flex-direction: column;
     align-items: flex-start;
   }
-  .session-row p {
-    font-size: 11px;
-  }
-  .session-row small {
-    font-size: 11px;
-  }
   .session-row .text-button {
-    font-size: 12px;
+    min-height: 44px;
   }
   .audit-list > div {
     font-size: 13px;

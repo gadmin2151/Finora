@@ -1,5 +1,9 @@
 # Android updater: local implementation and publication contract
 
+## Android 1.24.0 (code 38)
+
+Use **Profile → App updates** in 1.23 or [download the signed APK](https://finora.gadmin.work/assets/mobile/finora-1.24.0.apk). This release continues the 1.23 signing channel. Install the server update first for the new bulk session control. No database migration is required from 1.23.
+
 ## Android 1.23 signing change
 
 Android 1.23.0 (code 37) uses a new signing certificate for the existing package `work.gadmin.finora`. Android requires a one-time reinstall for users moving from 1.22.0 or earlier. Before uninstalling, upload phone-only photo drafts, finish saving manual receipts and check that the receipts appear on the website in your organization. Uninstalling clears private drafts and the saved login. Download the release APK, remove the previous app, install the downloaded APK and sign back in to the same Finora server and organization. [Release APK](https://finora.gadmin.work/assets/mobile/finora-1.23.0.apk).

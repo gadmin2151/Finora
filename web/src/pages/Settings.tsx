@@ -1,6 +1,7 @@
 import { t, getLocale } from "../i18n";
 import { CategoryRefresh } from "../CategoryRefresh";
 import { ProfileSettings } from "../Profile";
+import { SessionSettings } from "../SessionSettings";
 import { AccountingSettings } from "../AccountingSettings";
 import { BalanceAdjustment } from "../BalanceAdjustment";
 import { combinedBalanceTarget, type BalanceTarget } from "../wallet";
@@ -323,7 +324,10 @@ export default function Settings() {
         })}
       </div>
       {tab === "profile" ? (
-        <ProfileSettings />
+        <>
+          <ProfileSettings />
+          <SessionSettings />
+        </>
       ) : tab === "accounting" ? (
         prefs ? (
           <AccountingSettings key={prefs.accounting_version} initial={prefs} />
@@ -639,7 +643,7 @@ function AISettings({ initial }: { initial: Preferences }) {
           </p>
           <p>
             {t(
-              "Рекомендации AI не могут переводить деньги, удалять записи или менять ваш учёт.",
+              "AI может предложить изменения в учёте. Проверьте детали в чате. Выполнить действие может только автор запроса после подтверждения.",
             )}
           </p>
         </section>
@@ -966,13 +970,6 @@ function SecuritySettings() {
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
-  const sessions = useQuery({
-    queryKey: ["sessions"],
-    queryFn: () =>
-      api<
-        { id: string; device: string; current: boolean; created_at: string }[]
-      >("/auth/sessions"),
-  });
   const change = useAction(
     async () => {
       if (password !== repeat) throw new Error(t("Новые пароли не совпадают"));
@@ -987,10 +984,6 @@ function SecuritySettings() {
       setRepeat("");
       toast(t("Пароль изменён. Другие сеансы завершены"));
     },
-  );
-  const revoke = useAction(
-    (id: string) => send(`/auth/sessions/${id}`, undefined, "DELETE"),
-    () => toast(t("Сеанс завершён")),
   );
   return (
     <div className="two-columns">
@@ -1040,37 +1033,7 @@ function SecuritySettings() {
           <Submit pending={change.isPending}>{t("Изменить пароль")}</Submit>
         </Form>
       </section>
-      <section className="panel settings-panel">
-        <h2>{t("Активные сеансы")}</h2>
-        <p>
-          {t("После смены пароля остальные устройства выйдут из аккаунта.")}
-        </p>
-        <ErrorBox error={sessions.error ?? revoke.error} />
-        {sessions.data?.map((s) => (
-          <div className="session-row" key={s.id}>
-            <div>
-              <strong>
-                {s.current ? t("Этот браузер") : t("Другой сеанс")}
-              </strong>
-              <p>{s.device}</p>
-              <small>
-                {new Date(s.created_at).toLocaleString(getLocale())}
-              </small>
-            </div>
-            {s.current ? (
-              <Badge status="posted">{t("Активен")}</Badge>
-            ) : (
-              <button
-                className="text-button negative"
-                disabled={revoke.isPending}
-                onClick={() => revoke.mutate(s.id)}
-              >
-                {t("Завершить")}
-              </button>
-            )}
-          </div>
-        ))}
-      </section>
+      <SessionSettings />
     </div>
   );
 }

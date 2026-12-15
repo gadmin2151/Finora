@@ -1,5 +1,6 @@
 import { refreshLocalizedQueries } from "./i18nQueries";
 import { t, getLanguage } from "./i18n";
+import type { User } from "./types";
 import {
   QueryClient,
   useMutation,
@@ -19,6 +20,7 @@ window.addEventListener("finora:language", () => {
 let csrf = "";
 let organization = "";
 let scopeGeneration = 0;
+let sessionGeneration = 0;
 export function setOrganization(value: string) {
   organization = value;
   scopeGeneration += 1;
@@ -26,17 +28,57 @@ export function setOrganization(value: string) {
 export function organizationUrl(path: string) {
   return `${path}${path.includes("?") ? "&" : "?"}organization_id=${encodeURIComponent(organization)}&language=${getLanguage()}`;
 }
-export function setCsrf(value: string) {
-  csrf = value;
-}
-export async function clearSession() {
-  await queryClient.cancelQueries();
-  setCsrf("");
+function clearPrivateData() {
+  sessionGeneration += 1;
+  csrf = "";
   setOrganization("");
-  // Keep the observed auth query so its subscribers receive the logged-out state.
-  queryClient.setQueryData(["me"], null);
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+  queryClient.getMutationCache().clear();
 }
+function clearSession() {
+  void queryClient.cancelQueries({ queryKey: ["me"], exact: true });
+  clearPrivateData();
+  queryClient.setQueryData(["me"], null);
+}
+export async function readSession(signal: AbortSignal) {
+  const user = await api<User>("/auth/me", { signal });
+  if (csrf && csrf !== user.csrf) clearPrivateData();
+  csrf = user.csrf;
+  return user;
+}
+const sessionEvent = "finora.auth.changed";
+const sessionChannel =
+  typeof BroadcastChannel === "function"
+    ? new BroadcastChannel(sessionEvent)
+    : null;
+function recheckSession() {
+  clearSession();
+  return queryClient.invalidateQueries({ queryKey: ["me"], exact: true });
+}
+function notifySessionChange() {
+  if (sessionChannel) sessionChannel.postMessage("changed");
+  else {
+    try {
+      localStorage.setItem(sessionEvent, crypto.randomUUID());
+    } catch {
+      // Restricted storage: the session is still revalidated on window focus.
+    }
+  }
+}
+// Verify the shared HTTP-only cookie after any login/logout, including concurrent changes.
+export function sessionChanged() {
+  notifySessionChange();
+  return recheckSession();
+}
+sessionChannel?.addEventListener("message", (event) => {
+  if (event.data === "changed") void recheckSession();
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === sessionEvent) void recheckSession();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void recheckSession();
+});
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -52,6 +94,14 @@ export async function api<T>(
 ): Promise<T> {
   const isForm = options.body instanceof FormData;
   const generation = scopeGeneration;
+  const session = sessionGeneration;
+  const changesCookie = path === "/auth/login" || path === "/auth/logout";
+  function checkScope() {
+    if (session !== sessionGeneration && !changesCookie)
+      throw new DOMException("Session changed", "AbortError");
+    if (generation !== scopeGeneration && !path.startsWith("/auth/"))
+      throw new DOMException(t("Организация изменена"), "AbortError");
+  }
   const requestLanguage = getLanguage();
   const deadline = AbortSignal.timeout(isForm ? 180_000 : 45_000);
   const response = await fetch(`/api${path}`, {
@@ -60,6 +110,7 @@ export async function api<T>(
       ? AbortSignal.any([options.signal, deadline])
       : deadline,
     credentials: "same-origin",
+    cache: "no-store",
     headers: {
       ...(isForm ? {} : { "Content-Type": "application/json" }),
       "X-CSRF-Token": csrf,
@@ -76,13 +127,19 @@ export async function api<T>(
       );
     throw error;
   });
-  if (generation !== scopeGeneration && !path.startsWith("/auth/"))
-    throw new DOMException(t("Организация изменена"), "AbortError");
+  checkScope();
   if (!response.ok) {
     const body: { detail?: string | { fields?: unknown }; fields?: unknown } =
       await response.json().catch(() => ({}));
-    if (response.status === 401 && path !== "/auth/login")
-      window.dispatchEvent(new Event("finora:unauthorized"));
+    checkScope();
+    if (
+      response.status === 401 &&
+      path !== "/auth/login" &&
+      session === sessionGeneration
+    ) {
+      if (csrf) notifySessionChange();
+      clearSession();
+    }
     const fieldNames =
       body.fields ??
       (body.detail && typeof body.detail === "object"
@@ -111,8 +168,7 @@ export async function api<T>(
     requestLanguage !== getLanguage()
   )
     throw new DOMException("Interface language changed", "AbortError");
-  if (generation !== scopeGeneration && !path.startsWith("/auth/"))
-    throw new DOMException(t("Организация изменена"), "AbortError");
+  checkScope();
   return body;
 }
 export function send<T = unknown>(

@@ -123,7 +123,8 @@ def test_mev_screenshot_saved_without_replacing_photo(client, owner, monkeypatch
     async def fetch(_):
         return text
 
-    async def capture(_):
+    async def capture(canonical, *, same_origin_only):
+        assert canonical == url and same_origin_only
         return PageCapture(screenshot, text, url)
 
     monkeypatch.setattr(receipts, "fetch_mev", fetch)
@@ -151,7 +152,8 @@ def test_no_source_capture_does_not_discard_uploaded_photo(client, owner, monkey
         append_images(row, [picture()])
         db.commit()
 
-    async def unavailable(_):
+    async def unavailable(_, *, same_origin_only):
+        assert not same_origin_only
         raise WebReceiptError("Offline")
 
     monkeypatch.setattr(receipts, "capture_receipt_page", unavailable)

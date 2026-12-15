@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import pillow_heif
@@ -45,7 +45,13 @@ from .receipt_authors import receipt_creator
 from .receipt_discounts import discounted_lines
 from .runtime_config import runtime_value
 from .schemas import ManualReceipt, ReceiptConfirm, SplitInput, TransactionInput
-from .web_receipts import WebReceiptError, capture_receipt_page, receipt_link
+from .web_receipts import (
+    PublicHttpsProxy,
+    WebReceiptError,
+    capture_receipt_page,
+    receipt_browser_page,
+    receipt_link,
+)
 
 pillow_heif.register_heif_opener()
 Image.MAX_IMAGE_PIXELS = 32_000_000
@@ -173,19 +179,16 @@ def normalized_unit(value: str) -> str:
     }.get(token, token or "шт")
 
 
+MEV_HOST = "mev.sfs.md"
+MEV_HTML_LIMIT = 2_000_000
+
+
 def mev_url(value: str) -> str:
     try:
-        parsed = urlparse(value.strip())
-        port = parsed.port
+        parsed = urlparse(receipt_link(value))
     except ValueError as exc:
         raise ReceiptError("Некорректная ссылка чека") from exc
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname not in {"mev.sfs.md", "sift-mev.sfs.md"}
-        or port not in {None, 443}
-        or parsed.username
-        or parsed.password
-    ):
+    if parsed.hostname not in {MEV_HOST, "sift-mev.sfs.md"}:
         raise ReceiptError("Нужна HTTPS-ссылка чека с mev.sfs.md")
     match = re.fullmatch(
         r"/receipt/([A-Fa-f0-9]{32})/?"
@@ -193,11 +196,11 @@ def mev_url(value: str) -> str:
         else r"/(?:ro/|ru/|en/)?receipt-verifier/([A-Za-z0-9_-]{16,128})/?",
         parsed.path,
     )
-    if not match or parsed.query or parsed.fragment:
+    if not match or parsed.params or parsed.query or parsed.fragment:
         raise ReceiptError(
             "QR должен содержать ссылку на конкретный чек MEV. Для других форматов загрузите фото."
         )
-    return "https://mev.sfs.md/receipt-verifier/" + match[1]
+    return f"https://{MEV_HOST}/receipt-verifier/{match[1]}"
 
 
 def image_bytes(raw: bytes) -> tuple[bytes, str | None]:
@@ -264,51 +267,66 @@ def categorize(
     return cats.get(suggested)
 
 
+async def _mev_html(url: str) -> str:
+    async with (
+        asyncio.timeout(25),
+        PublicHttpsProxy(allowed_host=MEV_HOST) as proxy,
+        httpx.AsyncClient(
+            proxy=f"http://127.0.0.1:{proxy.port}",
+            trust_env=False,
+            follow_redirects=False,
+            timeout=25,
+            headers={"User-Agent": "Finora/1.0 receipt import", "Accept-Encoding": "identity"},
+        ) as client,
+    ):
+        for _ in range(3):
+            async with client.stream("GET", url) as response:
+                if response.has_redirect_location:
+                    target = receipt_link(urljoin(url, response.headers["location"]))
+                    canonical = mev_url(target)
+                    # Retain the official localized path when the server selects one.
+                    url = target if urlparse(target).hostname == MEV_HOST else canonical
+                    continue
+                if response.status_code != 200:
+                    break
+                # Avoid decompressing an unbounded body from a server ignoring identity.
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    break
+                declared = response.headers.get("content-length")
+                if declared and int(declared) > MEV_HTML_LIMIT:
+                    raise ReceiptError("Страница чека слишком большая")
+                data = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(data) + len(chunk) > MEV_HTML_LIMIT:
+                        raise ReceiptError("Страница чека слишком большая")
+                    data.extend(chunk)
+                return data.decode(response.encoding or "utf-8", errors="replace")
+    return ""
+
+
 async def fetch_mev(url: str) -> str:
     url = mev_url(url)
-    html = ""
-    async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
-        for _ in range(3):
-            response = await client.get(url, headers={"User-Agent": "Finora/1.0 receipt import"})
-            if response.is_redirect:
-                url = mev_url(str(response.headers.get("location", "")))
-                continue
-            if response.status_code == 200 and len(response.content) <= 2_000_000:
-                html = response.text
-            break
-    if (not html or "newFormTest" not in html) and runtime_value("mev_browser", service="worker"):
-        from playwright.async_api import async_playwright
-
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
-            try:
-                page = await browser.new_page()
-
-                # The browser cannot follow QR links to arbitrary hosts or local services.
-                async def route(request_route):
-                    target = urlparse(request_route.request.url)
-                    if (
-                        target.scheme == "https"
-                        and target.hostname == "mev.sfs.md"
-                        and target.port in {None, 443}
-                    ):
-                        await request_route.continue_()
-                    else:
-                        await request_route.abort()
-
-                await page.route("**/*", route)
+    try:
+        html = await _mev_html(url)
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
+        raise ReceiptError("MEV не отдал данные чека. Используйте фотографию.") from exc
+    form = BeautifulSoup(html, "html.parser").select_one("#newFormTest")
+    if form is None and runtime_value("mev_browser", service="worker"):
+        try:
+            async with receipt_browser_page(url, same_origin_only=True) as (page, _):
                 await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                await page.locator("#newFormTest").wait_for(timeout=10000)
-                html = await page.content()
-            except Exception as exc:
-                raise ReceiptError(
-                    "MEV не отдал чек. Загрузите его фотографию или заполните данные вручную."
-                ) from exc
-            finally:
-                await browser.close()
-    soup = BeautifulSoup(html, "html.parser")
-    form = soup.select_one("#newFormTest")
-    if not form:
+                # Transfer only the receipt form, subject to the same HTML budget.
+                form_html = await page.locator("#newFormTest").evaluate(
+                    "(form, max) => { const html = form.outerHTML; return html.length <= max ? html : null }",
+                    MEV_HTML_LIMIT,
+                    timeout=10000,
+                )
+                if form_html is None or len(form_html.encode("utf-8")) > MEV_HTML_LIMIT:
+                    raise ReceiptError("Страница чека слишком большая")
+                form = BeautifulSoup(form_html, "html.parser").select_one("#newFormTest")
+        except WebReceiptError as exc:
+            raise ReceiptError("MEV не отдал данные чека. Используйте фотографию.") from exc
+    if form is None:
         raise ReceiptError("MEV не отдал данные чека. Используйте фотографию.")
     text = form.get_text("\n", strip=True)
     if len(text) > 50000 or not re.search(r"TOTAL|FISCAL", text, re.I):
@@ -1283,7 +1301,7 @@ async def process_receipt(receipt_id: str):
         from .receipt_files import append_images
 
         try:
-            mev_url(url)
+            url = mev_url(url)
             known_mev = True
         except ReceiptError:
             known_mev = False
@@ -1291,10 +1309,10 @@ async def process_receipt(receipt_id: str):
             try:
                 raw_text = await fetch_mev(url)
                 result = parse_mev(raw_text)
-            except (ReceiptError, httpx.HTTPError):
+            except ReceiptError:
                 warning = "MEV временно недоступен. Попробуйте сканирование с телефона или фото."
         try:
-            page = await capture_receipt_page(receipt_link(url))
+            page = await capture_receipt_page(url, same_origin_only=known_mev)
             if not raw_text:
                 raw_text = page.text
             if result is None:
@@ -1311,7 +1329,7 @@ async def process_receipt(receipt_id: str):
                 current.review_required = True
                 db.commit()
             warning = "Оригинал страницы сохранён. Сверьте товары и итог перед подтверждением."
-        except (ReceiptError, WebReceiptError, httpx.HTTPError) as exc:
+        except (ReceiptError, WebReceiptError) as exc:
             if not files and not result:
                 raise ReceiptError(str(exc)) from exc
             warning = "Не удалось сохранить снимок страницы. Прикрепите фото чека или сканируйте QR с телефона."

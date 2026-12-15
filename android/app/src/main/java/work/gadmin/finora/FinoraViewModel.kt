@@ -150,6 +150,19 @@ class FinoraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private var api: ApiClient? = null
+
+    fun activeSessions(scopeUser: String, scopeServer: String): SessionAccess? {
+        val client = api ?: return null
+        fun current(): Boolean =
+            api === client &&
+                mutable.value.user?.id == scopeUser &&
+                mutable.value.server == scopeServer
+        if (!current()) return null
+        return SessionAccess(client, ::current) { error ->
+            if (current() && error is ApiException && error.code == 401) handleError(error)
+        }
+    }
+
     val push =
         work.gadmin.finora.notifications.PushHost(
             application,

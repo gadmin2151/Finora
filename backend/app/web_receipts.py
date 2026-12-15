@@ -4,7 +4,7 @@ import asyncio
 import ipaddress
 import re
 import socket
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
@@ -74,7 +74,8 @@ class PublicHttpsProxy:
 
     max_bytes = 25_000_000
 
-    def __init__(self):
+    def __init__(self, *, allowed_host: str | None = None):
+        self.allowed_host = allowed_host
         self.addresses: dict[str, str] = {}
         self.host_lock = asyncio.Lock()
         self.bytes_read = 0
@@ -119,6 +120,8 @@ class PublicHttpsProxy:
             if not match or len(header) > 8192:
                 raise WebReceiptError("Разрешены только HTTPS-подключения")
             host = urlsplit(receipt_link("https://" + match[1])).hostname
+            if self.allowed_host is not None and host != self.allowed_host:
+                raise WebReceiptError("Перенаправление за пределы сайта чека")
             async with self.host_lock:
                 if host not in self.addresses:
                     if len(self.addresses) >= 20:
@@ -158,15 +161,17 @@ class PublicHttpsProxy:
             self.tasks.discard(task)
 
 
-async def capture_receipt_page(value: str) -> PageCapture:
+@asynccontextmanager
+async def receipt_browser_page(value: str, *, same_origin_only: bool = False):
     from playwright.async_api import Error as BrowserError
     from playwright.async_api import async_playwright
 
     url = receipt_link(value)
+    allowed_host = urlsplit(url).hostname if same_origin_only else None
     try:
         async with (
             asyncio.timeout(55),
-            PublicHttpsProxy() as proxy,
+            PublicHttpsProxy(allowed_host=allowed_host) as proxy,
             async_playwright() as playwright,
         ):
             browser = await playwright.chromium.launch(
@@ -195,7 +200,7 @@ async def capture_receipt_page(value: str) -> PageCapture:
                     requests += 1
                     request = request_route.request
                     try:
-                        receipt_link(request.url)
+                        target = receipt_link(request.url)
                     except WebReceiptError:
                         await request_route.abort()
                         return
@@ -208,6 +213,7 @@ async def capture_receipt_page(value: str) -> PageCapture:
                     )
                     if (
                         requests > 80
+                        or (allowed_host and urlsplit(target).hostname != allowed_host)
                         or (request.method not in {"GET", "HEAD"} and not same_origin_lookup)
                         or request.resource_type in {"media", "websocket"}
                     ):
@@ -220,61 +226,72 @@ async def capture_receipt_page(value: str) -> PageCapture:
                 await context.route("**/*", route)
                 page = await context.new_page()
                 page.on("popup", lambda popup: popup.close())
-                document_response = None
-
-                def response_received(response):
-                    nonlocal document_response
-                    if (
-                        response.request.is_navigation_request()
-                        and response.frame == page.main_frame
-                    ):
-                        document_response = response
-
-                page.on("response", response_received)
-                await page.goto(url, wait_until="domcontentloaded", timeout=35_000)
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=8_000)
-                except BrowserError:
-                    pass  # Analytics can keep a fully visible receipt busy.
-                await page.wait_for_timeout(1000)
+                yield page, proxy
                 if proxy.bytes_read > proxy.max_bytes:
                     raise WebReceiptError("Страница чека слишком большая")
-                if document_response is None or document_response.status >= 400:
-                    raise WebReceiptError("Сайт не отдал чек. Попробуйте фотографию.")
-                if "text/html" not in document_response.headers.get("content-type", ""):
-                    raise WebReceiptError("По ссылке нет HTML-страницы. Загрузите фото чека.")
-                reject_cookies = page.get_by_role(
-                    "button",
-                    name=re.compile(
-                        r"^(Refuză toate|Respinge toate|Reject all|Decline all|Отклонить все)$",
-                        re.I,
-                    ),
-                )
-                if await reject_cookies.count() and await reject_cookies.first.is_visible():
-                    try:
-                        await reject_cookies.first.click(timeout=2000)
-                    except BrowserError:
-                        pass  # An obstructed consent button must not discard the receipt.
-                final_url = receipt_link(page.url)
-                size = await page.evaluate(
-                    "({width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight})"
-                )
-                if (
-                    size["width"] > 2500
-                    or size["height"] > 20000
-                    or size["width"] * size["height"] > 25_000_000
-                ):
-                    raise WebReceiptError(
-                        "Страница слишком длинная для полного снимка. Загрузите фото чека."
-                    )
-                image = await page.screenshot(
-                    full_page=True, type="jpeg", quality=85, animations="disabled", timeout=10_000
-                )
-                if len(image) > 15_000_000:
-                    raise WebReceiptError("Снимок страницы слишком большой")
-                text = (await page.locator("body").inner_text(timeout=5000))[:50000]
-                return PageCapture(image, text, final_url)
+                if allowed_host and urlsplit(receipt_link(page.url)).hostname != allowed_host:
+                    raise WebReceiptError("Перенаправление за пределы сайта чека")
             finally:
                 await browser.close()
     except (BrowserError, TimeoutError, OSError) as exc:
         raise WebReceiptError("Сайт не загрузился. Попробуйте фото чека.") from exc
+
+
+async def capture_receipt_page(value: str, *, same_origin_only: bool = False) -> PageCapture:
+    from playwright.async_api import Error as BrowserError
+
+    url = receipt_link(value)
+    async with receipt_browser_page(url, same_origin_only=same_origin_only) as (page, proxy):
+        document_response = None
+
+        def response_received(response):
+            nonlocal document_response
+            if response.request.is_navigation_request() and response.frame == page.main_frame:
+                document_response = response
+
+        page.on("response", response_received)
+        await page.goto(url, wait_until="domcontentloaded", timeout=35_000)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=8_000)
+        except BrowserError:
+            pass  # Analytics can keep a fully visible receipt busy.
+        await page.wait_for_timeout(1000)
+        if proxy.bytes_read > proxy.max_bytes:
+            raise WebReceiptError("Страница чека слишком большая")
+        if document_response is None or document_response.status >= 400:
+            raise WebReceiptError("Сайт не отдал чек. Попробуйте фотографию.")
+        if "text/html" not in document_response.headers.get("content-type", ""):
+            raise WebReceiptError("По ссылке нет HTML-страницы. Загрузите фото чека.")
+        reject_cookies = page.get_by_role(
+            "button",
+            name=re.compile(
+                r"^(Refuză toate|Respinge toate|Reject all|Decline all|Отклонить все)$",
+                re.I,
+            ),
+        )
+        if await reject_cookies.count() and await reject_cookies.first.is_visible():
+            try:
+                await reject_cookies.first.click(timeout=2000)
+            except BrowserError:
+                pass  # An obstructed consent button must not discard the receipt.
+        final_url = receipt_link(page.url)
+        size = await page.evaluate(
+            "({width:document.documentElement.scrollWidth,height:document.documentElement.scrollHeight})"
+        )
+        if (
+            size["width"] > 2500
+            or size["height"] > 20000
+            or size["width"] * size["height"] > 25_000_000
+        ):
+            raise WebReceiptError(
+                "Страница слишком длинная для полного снимка. Загрузите фото чека."
+            )
+        image = await page.screenshot(
+            full_page=True, type="jpeg", quality=85, animations="disabled", timeout=10_000
+        )
+        if len(image) > 15_000_000:
+            raise WebReceiptError("Снимок страницы слишком большой")
+        text = await page.locator("body").evaluate(
+            "(body) => body.innerText.slice(0, 50000)", timeout=5000
+        )
+        return PageCapture(image, text, final_url)

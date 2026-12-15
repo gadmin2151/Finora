@@ -7,6 +7,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .i18n import t
 
 MAX_REQUEST_BYTES = 62 * 1024 * 1024
+MAX_AUTH_REQUEST_BYTES = 64 * 1024
 MAX_AVATAR_REQUEST_BYTES = 5 * 1024 * 1024 + 65536
 UPLOAD_PATHS = {"/api/receipts/upload", "/api/auth/avatar"}
 
@@ -22,13 +23,13 @@ class RequestBodyLimit:
         path = scope["path"].rstrip("/")
         avatar = path == "/api/auth/avatar"
         originals = path.startswith("/api/receipts/") and path.endswith("/originals")
-        limit = (
-            128 * 1024
-            if path.startswith("/api/system/settings")
-            else MAX_AVATAR_REQUEST_BYTES
-            if avatar
-            else MAX_REQUEST_BYTES
-        )
+        limit = MAX_REQUEST_BYTES
+        if avatar:
+            limit = MAX_AVATAR_REQUEST_BYTES
+        elif path.startswith("/api/auth/"):
+            limit = MAX_AUTH_REQUEST_BYTES
+        elif path.startswith("/api/system/settings"):
+            limit = 128 * 1024
         detail = "Выберите фотографию размером до 5 МБ" if avatar else "Слишком большой запрос"
         lengths = [value for name, value in scope["headers"] if name.lower() == b"content-length"]
         error = None

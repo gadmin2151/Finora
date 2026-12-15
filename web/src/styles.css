@@ -2422,6 +2422,15 @@ tbody tr:hover {
   font-size: 14px;
   margin-top: 3px;
 }
+.session-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.session-panel > .button {
+  max-width: 100%;
+  white-space: normal;
+}
 .session-row {
   display: flex;
   align-items: flex-start;
@@ -2436,13 +2445,10 @@ tbody tr:hover {
 .session-row strong {
   font-size: 14px;
 }
-.session-row p {
-  font-size: 12px;
-  color: var(--ink-muted, #a5adb6);
-  overflow-wrap: anywhere;
-  margin: 7px 0;
-}
 .session-row small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-muted, #a5adb6);
   font-size: 12px;
 }
 .export-buttons {

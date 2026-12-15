@@ -61,12 +61,15 @@ from .security import (
     current_user,
     dummy_hash,
     encrypt,
+    end_other_sessions,
     hasher,
     issue_session,
     lock_login_attempts,
+    lock_session_owner,
     lock_user_credentials,
     verify_password,
 )
+from .user_management import account_audit
 from .web_receipts import WebReceiptError, receipt_link
 
 router = APIRouter(prefix="/api")
@@ -151,6 +154,7 @@ def me(request: Request, user: m.User = ACTOR, db: Session = DB):
 def logout(request: Request, response: Response, user: m.User = ACTOR, db: Session = DB):
     from .push_service import revoke_session as revoke_push_session
 
+    lock_session_owner(db, request.state.session)
     revoke_push_session(db, user.id, request.state.session.id, m.now())
     db.delete(request.state.session)
     db.commit()
@@ -166,17 +170,7 @@ def logout(request: Request, response: Response, user: m.User = ACTOR, db: Sessi
 
 @router.post("/auth/password")
 def password(data: s.PasswordChange, request: Request, user: m.User = ACTOR, db: Session = DB):
-    user = lock_user_credentials(db, user.id)
-    if (
-        not user
-        or not user.is_active
-        or not db.scalar(
-            select(m.Session.id).where(
-                m.Session.id == request.state.session.id, m.Session.expires_at > m.now()
-            )
-        )
-    ):
-        fail("Войдите в свой аккаунт", 401)
+    user = lock_session_owner(db, request.state.session)
     if not verify_password(data.current_password, user.password_hash):
         fail("Текущий пароль неверен")
     user.password_hash = hasher.hash(data.new_password)
@@ -196,16 +190,32 @@ def sessions(request: Request, user: m.User = ACTOR, db: Session = DB):
             "id": row.id,
             "device": row.device,
             "created_at": row.created_at,
+            "expires_at": row.expires_at,
             "current": row.id == request.state.session.id,
         }
-        for row in db.scalars(
-            select(m.Session).where(m.Session.user_id == user.id, m.Session.expires_at > m.now())
+        for row in db.execute(
+            select(m.Session.id, m.Session.device, m.Session.created_at, m.Session.expires_at)
+            .where(m.Session.user_id == user.id, m.Session.expires_at > m.now())
+            .order_by(
+                (m.Session.id == request.state.session.id).desc(), m.Session.created_at.desc()
+            )
         )
     ]
 
 
+@router.post("/auth/sessions/revoke-others")
+def revoke_other_sessions(request: Request, user: m.User = ACTOR, db: Session = DB):
+    lock_session_owner(db, request.state.session)
+    revoked = end_other_sessions(db, request.state.session)
+    if revoked:
+        account_audit(db, user, user, "profile.sessions_revoked", {"count": revoked})
+    db.commit()
+    return {"ok": True, "revoked": revoked}
+
+
 @router.delete("/auth/sessions/{key}")
-def revoke_session(key: str, user: m.User = ACTOR, db: Session = DB):
+def revoke_session(key: str, request: Request, user: m.User = ACTOR, db: Session = DB):
+    lock_session_owner(db, request.state.session)
     row = db.scalar(select(m.Session).where(m.Session.id == key, m.Session.user_id == user.id))
     if row is None:
         fail("Сессия не найдена", 404)
@@ -213,6 +223,7 @@ def revoke_session(key: str, user: m.User = ACTOR, db: Session = DB):
 
     revoke_push_session(db, user.id, row.id, m.now())
     db.delete(row)
+    account_audit(db, user, user, "profile.sessions_revoked", {"count": 1})
     db.commit()
     return {"ok": True}
 

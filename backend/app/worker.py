@@ -14,6 +14,7 @@ from .config import settings
 from .db import SessionLocal
 from .i18n import current_language, language_context, t
 from .job_lease import Lease, LeaseLost, current_lease, renew, require_lease
+from .logging_config import configure_logging
 from .push_events import receipt_ready
 from .push_runtime import run_push
 from .receipts import ReceiptError, process_receipt
@@ -169,7 +170,7 @@ async def run_job(job: m.Job, heartbeat_seconds: float = 20):
 
 async def main():
     global stopping
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     loop = asyncio.get_running_loop()
 
     def stop():
